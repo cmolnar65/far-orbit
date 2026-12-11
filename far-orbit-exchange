@@ -1,0 +1,279 @@
+#!/usr/bin/php
+<?php
+
+declare(strict_types=1);
+
+const DAILY_TURNS = 20;
+const CARGO_CAPACITY = 12;
+const COMMODITIES = ['ice' => 'Water ice', 'fiber' => 'Spun fiber', 'glass' => 'Optical glass'];
+const PORTS = [
+    10 => ['Morrow Anchorage', [20, 40], ['ice' => [4, 9], 'fiber' => [10, 21], 'glass' => [9, 16]]],
+    20 => ['Kite Array', [10, 30], ['ice' => [8, 18], 'fiber' => [4, 8], 'glass' => [11, 24]]],
+    30 => ['Halcyon Shelf', [20, 40], ['ice' => [10, 23], 'fiber' => [9, 19], 'glass' => [5, 10]]],
+    40 => ['Longwake Depot', [10, 30], ['ice' => [7, 16], 'fiber' => [11, 24], 'glass' => [8, 18]]],
+];
+
+final class Exchange
+{
+    private PDO $db;
+
+    public function __construct(string $directory)
+    {
+        if (!is_dir($directory) || !is_writable($directory)) {
+            throw new RuntimeException('The state directory is unavailable.');
+        }
+
+        $this->db = new PDO('sqlite:' . $directory . '/exchange.sqlite3');
+        $this->db->exec('PRAGMA busy_timeout = 5000');
+        $this->db->exec('PRAGMA foreign_keys = ON');
+        $this->write(function (): void {
+            $this->db->exec('
+                CREATE TABLE IF NOT EXISTS captains (
+                    id TEXT PRIMARY KEY,
+                    sector INTEGER NOT NULL DEFAULT 10,
+                    credits INTEGER NOT NULL DEFAULT 80 CHECK (credits >= 0),
+                    turns INTEGER NOT NULL CHECK (turns >= 0),
+                    turn_day TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS cargo (
+                    captain TEXT NOT NULL REFERENCES captains(id),
+                    item TEXT NOT NULL,
+                    units INTEGER NOT NULL CHECK (units >= 0),
+                    PRIMARY KEY (captain, item)
+                );
+                CREATE TABLE IF NOT EXISTS markets (
+                    sector INTEGER NOT NULL,
+                    item TEXT NOT NULL,
+                    stock INTEGER NOT NULL CHECK (stock >= 0),
+                    PRIMARY KEY (sector, item)
+                );
+            ');
+            foreach (PORTS as $sector => [, , $prices]) {
+                foreach ($prices as $item => $price) {
+                    $this->query('INSERT OR IGNORE INTO markets VALUES (?, ?, 24)', [$sector, $item]);
+                }
+            }
+        });
+    }
+
+    private function query(string $sql, array $arguments): PDOStatement
+    {
+        $statement = $this->db->prepare($sql);
+        $statement->execute($arguments);
+        return $statement;
+    }
+
+    private function write(callable $operation): mixed
+    {
+        // Reserve the writer lock before reading balances or inventory.
+        $this->db->exec('BEGIN IMMEDIATE');
+        try {
+            $result = $operation();
+            $this->db->exec('COMMIT');
+            return $result;
+        } catch (Throwable $error) {
+            $this->db->exec('ROLLBACK');
+            throw $error;
+        }
+    }
+
+    public function register(string $id): void
+    {
+        $this->write(fn () => $this->query(
+            'INSERT OR IGNORE INTO captains (id, turns, turn_day) VALUES (?, ?, ?)',
+            [$id, DAILY_TURNS, gmdate('Y-m-d')]
+        ));
+    }
+
+    private function captain(string $id): array
+    {
+        return $this->query('SELECT * FROM captains WHERE id = ?', [$id])->fetch(PDO::FETCH_ASSOC);
+    }
+
+    private function refreshTurns(string $id): void
+    {
+        $day = gmdate('Y-m-d');
+        $this->query('UPDATE captains SET turns = ?, turn_day = ? WHERE id = ? AND turn_day < ?', [
+            DAILY_TURNS, $day, $id, $day,
+        ]);
+    }
+
+    public function status(string $id): array
+    {
+        return $this->write(function () use ($id): array {
+            $this->refreshTurns($id);
+            $captain = $this->captain($id);
+            $captain['cargo'] = $this->query(
+                'SELECT item, units FROM cargo WHERE captain = ?', [$id]
+            )->fetchAll(PDO::FETCH_KEY_PAIR);
+            return $captain;
+        });
+    }
+
+    public function market(int $sector): array
+    {
+        return $this->query(
+            'SELECT item, stock FROM markets WHERE sector = ?', [$sector]
+        )->fetchAll(PDO::FETCH_KEY_PAIR);
+    }
+
+    public function jump(string $id, int $sector): string
+    {
+        return $this->write(function () use ($id, $sector): string {
+            $this->refreshTurns($id);
+            $captain = $this->captain($id);
+            if (!in_array($sector, PORTS[$captain['sector']][1], true)) {
+                return 'There is no route to that sector from here.';
+            }
+            if ($captain['turns'] < 1) {
+                return 'No flight turns remain today.';
+            }
+            $this->query('UPDATE captains SET sector = ?, turns = turns - 1 WHERE id = ?', [$sector, $id]);
+            return 'Arrived at ' . PORTS[$sector][0] . '.';
+        });
+    }
+
+    public function trade(string $id, string $direction, string $item, int $quantity): string
+    {
+        return $this->write(function () use ($id, $direction, $item, $quantity): string {
+            $captain = $this->captain($id);
+            $sector = $captain['sector'];
+            [$bid, $ask] = PORTS[$sector][2][$item];
+            $cargo = $this->query(
+                'SELECT item, units FROM cargo WHERE captain = ?', [$id]
+            )->fetchAll(PDO::FETCH_KEY_PAIR);
+            if ($direction === 'buy') {
+                $cost = $ask * $quantity;
+                if ($quantity > CARGO_CAPACITY - array_sum($cargo)) {
+                    return 'There is insufficient cargo space.';
+                }
+                if ($quantity > $this->market($sector)[$item]) {
+                    return 'The port has insufficient stock.';
+                }
+                if ($cost > $captain['credits']) {
+                    return 'You have insufficient credits.';
+                }
+                $units = $quantity;
+                $credits = -$cost;
+            } else {
+                if ($quantity > ($cargo[$item] ?? 0)) {
+                    return 'You are carrying fewer units than that.';
+                }
+                $units = -$quantity;
+                $credits = $bid * $quantity;
+            }
+
+            $this->query('UPDATE captains SET credits = credits + ? WHERE id = ?', [$credits, $id]);
+            $this->query('UPDATE markets SET stock = stock - ? WHERE sector = ? AND item = ?', [
+                $units, $sector, $item,
+            ]);
+            $this->query(
+                'INSERT INTO cargo VALUES (?, ?, ?) ON CONFLICT(captain, item) DO UPDATE SET units = excluded.units',
+                [$id, $item, ($cargo[$item] ?? 0) + $units]
+            );
+            $verb = $direction === 'buy' ? 'Bought' : 'Sold';
+            return sprintf('%s %d units of %s for %d credits.', $verb, $quantity, COMMODITIES[$item], abs($credits));
+        });
+    }
+}
+
+function report(Exchange $game, string $id): void
+{
+    $captain = $game->status($id);
+    $sector = $captain['sector'];
+    [$port, $routes] = PORTS[$sector];
+    printf(
+        "Sector %d | %s | %d credits | %d flight turns\nCargo %d/%d | Routes %s\n",
+        $sector, $port, $captain['credits'], $captain['turns'],
+        array_sum($captain['cargo']), CARGO_CAPACITY, implode(', ', $routes)
+    );
+    foreach (COMMODITIES as $item => $label) {
+        printf("  %-14s %2d aboard\n", $label, $captain['cargo'][$item] ?? 0);
+    }
+}
+
+function readCommand(): ?string
+{
+    if (stream_isatty(STDIN)) {
+        $line = fgets(STDIN);
+        return $line === false ? null : trim($line);
+    }
+
+    // The BBS forwards keystrokes over a pipe without local terminal editing.
+    $line = '';
+    while (($key = fgetc(STDIN)) !== false) {
+        if ($key === "\n") {
+            echo "\n";
+            return trim($line);
+        }
+        if ($key === "\x08" || $key === "\x7f") {
+            if ($line !== '') {
+                $line = substr($line, 0, -1);
+                echo "\x08 \x08";
+                fflush(STDOUT);
+            }
+        } elseif ($key >= ' ' && $key <= '~' && strlen($line) < 80) {
+            $line .= $key;
+            echo $key;
+            fflush(STDOUT);
+        }
+    }
+    return null;
+}
+
+if (count($argv) !== 4 || !in_array($argv[3], ['ansi', 'text'], true)) {
+    fwrite(STDERR, "Usage: far-orbit-exchange DOOR32.SYS STATE_DIR ansi|text\n");
+    exit(2);
+}
+
+[, $dropfile, $directory, $mode] = $argv;
+$lines = is_readable($dropfile) ? file($dropfile, FILE_IGNORE_NEW_LINES) : false;
+$id = trim($lines[4] ?? '');
+if (!preg_match('/^[1-9][0-9]{0,17}$/D', $id)) {
+    echo "A valid DOOR32.SYS caller record is required.\n";
+    exit(2);
+}
+
+try {
+    $game = new Exchange($directory);
+    $game->register($id);
+    echo $mode === 'ansi' ? "\033[1;36mFar Orbit Exchange\033[0m\n" : "Far Orbit Exchange\n";
+    echo "Commands end with Enter. Type help for the flight and trading commands.\n";
+    report($game, $id);
+
+    while (true) {
+        echo "\nExchange> ";
+        fflush(STDOUT);
+        $line = readCommand();
+        if ($line === null || strtolower($line) === 'quit') {
+            break;
+        }
+        $command = strtolower($line);
+        if (preg_match('/^jump +([0-9]{1,3})$/D', $command, $matches)) {
+            echo $game->jump($id, (int) $matches[1]), "\n";
+        } elseif (preg_match('/^(buy|sell) +(ice|fiber|glass) +([1-9][0-9]?)$/D', $command, $matches)) {
+            echo $game->trade($id, $matches[1], $matches[2], (int) $matches[3]), "\n";
+        } elseif ($command === 'status') {
+            report($game, $id);
+        } elseif ($command === 'market') {
+            $sector = $game->status($id)['sector'];
+            $stock = $game->market($sector);
+            echo "Commodity       Stock  You pay  You receive\n";
+            foreach (PORTS[$sector][2] as $item => [$bid, $ask]) {
+                printf("%-14s %6d %8d %12d\n", $item, $stock[$item], $ask, $bid);
+            }
+        } elseif ($command !== '') {
+            if ($command !== 'help') {
+                echo "Unknown command.\n";
+            }
+            echo "status | market | jump SECTOR | buy ITEM QTY | sell ITEM QTY | quit\n";
+            echo "Items: ice, fiber, glass. Flight turns reset at midnight UTC.\n";
+        }
+    }
+
+    echo "Safe travels, captain.\n";
+} catch (Throwable $error) {
+    fwrite(STDERR, $error->getMessage() . "\n");
+    echo "The Exchange is temporarily unavailable.\n";
+    exit(1);
+}

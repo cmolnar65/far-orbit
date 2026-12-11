@@ -1,2 +1,35 @@
-# tradewars-php
-CLI PHP Port of Tradewars
+# Far Orbit Exchange
+
+Far Orbit Exchange is an original BSD-2-Clause space-trading BBS door for PHP CLI. Captains share four markets, haul cargo between ports, and get 20 flight turns per UTC day. A jump uses one turn. Trades, location, and balances persist in SQLite as each action completes.
+
+## Install on Fido For WordPress
+
+Install PHP 8.1 or newer with PDO SQLite enabled. The executable uses `/usr/bin/php`. On Debian and Ubuntu, install `php-cli` and `php-sqlite3`. From the project checkout, run:
+
+```sh
+sudo install -d -o root -g root -m 0755 /opt/cm-fido/doors/far-orbit-exchange
+sudo install -o root -g root -m 0755 far-orbit-exchange /opt/cm-fido/doors/far-orbit-exchange/far-orbit-exchange
+sudo install -d -o www-data -g www-data -m 0750 /var/lib/cm-fido-doors
+```
+
+Add and enable this card in **CM-FidoPacket → Door Settings**. Fido creates the per-card state directory beneath `/var/lib/cm-fido-doors`.
+
+| Setting | Value |
+| --- | --- |
+| Name | Far Orbit Exchange |
+| Executable path | `/opt/cm-fido/doors/far-orbit-exchange/far-orbit-exchange` |
+| Launcher | Standard I/O with DOOR32.SYS |
+| Terminal mode | ANSI and text |
+| Encoding | UTF-8 |
+| Time limit | 10 minutes |
+| JSON argument list | `["{dropfile}", "{state}", "{mode}"]` |
+
+Approved callers can open the door from the Node menu using Telnet or SSH. Enter `market` to see prices, `jump 20` to fly from sector 10, and `quit` to return to Doors.
+
+## Run on another BBS
+
+Pass a per-session DOOR32.SYS file, an existing writable state directory, and `ansi` or `text`. Connect the game's stdin and stdout to the caller. Line 5 of the dropfile must contain a stable positive numeric caller record. Give each game universe its own state directory. Back up that directory while the door is idle to preserve the universe.
+
+```sh
+./far-orbit-exchange /path/to/door32.sys /path/to/exchange-state text
+```
