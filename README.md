@@ -7,10 +7,10 @@ Far Orbit Exchange is an original BSD-2-Clause space-trading BBS door for PHP CL
 Install PHP 8.1 or newer with PDO SQLite enabled. The executable uses `/usr/bin/php`. On Debian and Ubuntu, install `php-cli` and `php-sqlite3`. From the project checkout, run:
 
 ```sh
-sudo install -d -o root -g root -m 0755 /opt/cm-fido/doors/far-orbit-exchange
-sudo install -o root -g root -m 0755 far-orbit-exchange /opt/cm-fido/doors/far-orbit-exchange/far-orbit-exchange
-sudo install -d -o www-data -g www-data -m 0750 /var/lib/cm-fido-doors
+./scripts/install.sh --source /path/to/far-orbit
 ```
+
+The installer uses `sudo` for the filesystem changes. Run it again from an updated checkout to replace the executable while preserving saved games.
 
 Add and enable this card in **CM-FidoPacket → Door Settings**. Fido creates the per-card state directory beneath `/var/lib/cm-fido-doors`.
 
