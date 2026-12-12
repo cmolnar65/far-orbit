@@ -1,6 +1,6 @@
 # Far Orbit Exchange
 
-Far Orbit Exchange is an original BSD-2-Clause space-trading BBS door for PHP CLI. Captains share four markets, haul cargo between ports, and get 20 flight turns per UTC day. A jump uses one turn. Trades, location, and balances persist in SQLite as each action completes.
+Far Orbit Exchange is an original BSD-2-Clause space-trading BBS door for PHP CLI. Captains share four markets, haul cargo between ports, and get 20 flight turns per UTC day. A jump uses one turn. Ports replenish four units of their specialty export per UTC day, up to 24 units. They consume up to four units of each import per day. Longwake Depot imports all three commodities. Missed days are applied together when a caller next checks a market or trades. Prices are fixed. Trades, location, and balances persist in SQLite as each action completes.
 
 ## Install on Fido For WordPress
 
@@ -24,7 +24,9 @@ Add and enable this card in **CM-FidoPacket → Door Settings**. The executable 
 | Time limit | 10 minutes |
 | JSON argument list | `["{dropfile}", "{state}", "{mode}"]` |
 
-Approved callers can open the door from the Node menu using Telnet or SSH. Enter `market` to see prices, `jump 20` to fly from sector 10, and `quit` to return to Doors.
+Approved callers can open the door from the Node menu using Telnet or SSH. Enter `map` to see every sector with its specialty and jump connections. The map marks your current sector with `*` and reachable neighbors with `+`. Enter `market` to see prices, `jump 20` to fly from sector 10, and `quit` to return to Doors.
+
+Existing games keep their player records, cargo, and market inventory when upgraded. Daily market updates start from the date the upgraded door first opens the database.
 
 ## Run on another BBS
 

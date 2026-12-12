@@ -5,6 +5,14 @@ declare(strict_types=1);
 
 const DAILY_TURNS = 20;
 const CARGO_CAPACITY = 12;
+const STARTING_STOCK = 24;
+const DAILY_STOCK_CHANGE = 4;
+const SPECIALTIES = [
+    10 => ['Ice refinery', 'ice'],
+    20 => ['Fiber mill', 'fiber'],
+    30 => ['Glassworks', 'glass'],
+    40 => ['Import depot', null],
+];
 const COMMODITIES = ['ice' => 'Water ice', 'fiber' => 'Spun fiber', 'glass' => 'Optical glass'];
 const PORTS = [
     10 => ['Morrow Anchorage', [20, 40], ['ice' => [4, 9], 'fiber' => [10, 21], 'glass' => [9, 16]]],
@@ -41,6 +49,10 @@ final class Exchange
                     units INTEGER NOT NULL CHECK (units >= 0),
                     PRIMARY KEY (captain, item)
                 );
+                CREATE TABLE IF NOT EXISTS market_calendar (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    updated_day TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS markets (
                     sector INTEGER NOT NULL,
                     item TEXT NOT NULL,
@@ -48,9 +60,10 @@ final class Exchange
                     PRIMARY KEY (sector, item)
                 );
             ');
+            $this->query('INSERT OR IGNORE INTO market_calendar VALUES (1, ?)', [gmdate('Y-m-d')]);
             foreach (PORTS as $sector => [, , $prices]) {
                 foreach ($prices as $item => $price) {
-                    $this->query('INSERT OR IGNORE INTO markets VALUES (?, ?, 24)', [$sector, $item]);
+                    $this->query('INSERT OR IGNORE INTO markets VALUES (?, ?, ?)', [$sector, $item, STARTING_STOCK]);
                 }
             }
         });
@@ -110,7 +123,35 @@ final class Exchange
         });
     }
 
+    private function refreshMarkets(): void
+    {
+        $today = gmdate('Y-m-d');
+        $lastDay = $this->db->query('SELECT updated_day FROM market_calendar WHERE id = 1')->fetchColumn();
+        if ($lastDay >= $today) {
+            return;
+        }
+
+        $days = (int) (new DateTimeImmutable($lastDay, new DateTimeZone('UTC')))
+            ->diff(new DateTimeImmutable($today, new DateTimeZone('UTC')))->days;
+        $change = $days * DAILY_STOCK_CHANGE;
+        foreach (SPECIALTIES as $sector => [, $export]) {
+            $this->query('UPDATE markets SET stock = CASE
+                WHEN item = ? THEN MAX(stock, MIN(CAST(? AS INTEGER), stock + ?))
+                ELSE MAX(0, stock - ?)
+                END WHERE sector = ?', [$export, STARTING_STOCK, $change, $change, $sector]);
+        }
+        $this->query('UPDATE market_calendar SET updated_day = ? WHERE id = 1', [$today]);
+    }
+
     public function market(int $sector): array
+    {
+        return $this->write(function () use ($sector): array {
+            $this->refreshMarkets();
+            return $this->marketStock($sector);
+        });
+    }
+
+    private function marketStock(int $sector): array
     {
         return $this->query(
             'SELECT item, stock FROM markets WHERE sector = ?', [$sector]
@@ -136,6 +177,7 @@ final class Exchange
     public function trade(string $id, string $direction, string $item, int $quantity): string
     {
         return $this->write(function () use ($id, $direction, $item, $quantity): string {
+            $this->refreshMarkets();
             $captain = $this->captain($id);
             $sector = $captain['sector'];
             [$bid, $ask] = PORTS[$sector][2][$item];
@@ -147,7 +189,7 @@ final class Exchange
                 if ($quantity > CARGO_CAPACITY - array_sum($cargo)) {
                     return 'There is insufficient cargo space.';
                 }
-                if ($quantity > $this->market($sector)[$item]) {
+                if ($quantity > $this->marketStock($sector)[$item]) {
                     return 'The port has insufficient stock.';
                 }
                 if ($cost > $captain['credits']) {
@@ -189,6 +231,18 @@ function report(Exchange $game, string $id): void
     );
     foreach (COMMODITIES as $item => $label) {
         printf("  %-14s %2d aboard\n", $label, $captain['cargo'][$item] ?? 0);
+    }
+}
+
+function sectorMap(int $currentSector, bool $ansi): void
+{
+    echo "Sector map (* current sector, + reachable in one flight turn)\n";
+    echo "  Sector  Port                 Specialty       Jump connections\n";
+    $reachable = PORTS[$currentSector][1];
+    foreach (PORTS as $sector => [$port, $routes]) {
+        $marker = $sector === $currentSector ? '*' : (in_array($sector, $reachable, true) ? '+' : ' ');
+        $row = sprintf("%s %6d  %-19s  %-14s  %s", $marker, $sector, $port, SPECIALTIES[$sector][0], implode(', ', $routes));
+        echo $ansi && $marker === '*' ? "\033[1;36m$row\033[0m\n" : "$row\n";
     }
 }
 
@@ -238,7 +292,7 @@ try {
     $game = new Exchange($directory);
     $game->register($id);
     echo $mode === 'ansi' ? "\033[1;36mFar Orbit Exchange\033[0m\n" : "Far Orbit Exchange\n";
-    echo "Commands end with Enter. Type help for the flight and trading commands.\n";
+    echo "Commands end with Enter. Type map for routes or help for commands.\n";
     report($game, $id);
 
     while (true) {
@@ -255,6 +309,8 @@ try {
             echo $game->trade($id, $matches[1], $matches[2], (int) $matches[3]), "\n";
         } elseif ($command === 'status') {
             report($game, $id);
+        } elseif ($command === 'map') {
+            sectorMap($game->status($id)['sector'], $mode === 'ansi');
         } elseif ($command === 'market') {
             $sector = $game->status($id)['sector'];
             $stock = $game->market($sector);
@@ -266,7 +322,7 @@ try {
             if ($command !== 'help') {
                 echo "Unknown command.\n";
             }
-            echo "status | market | jump SECTOR | buy ITEM QTY | sell ITEM QTY | quit\n";
+            echo "status | map | market | jump SECTOR | buy ITEM QTY | sell ITEM QTY | quit\n";
             echo "Items: ice, fiber, glass. Flight turns reset at midnight UTC.\n";
         }
     }
