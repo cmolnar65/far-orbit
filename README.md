@@ -1,6 +1,6 @@
 # Far Orbit Exchange
 
-Far Orbit Exchange is an original BSD-2-Clause space-trading BBS door for PHP CLI. Captains share four markets, haul cargo between ports, and get 20 flight turns per UTC day. A jump uses one turn. Ports replenish four units of their specialty export per UTC day, up to 24 units. They consume up to four units of each import per day. Longwake Depot imports all three commodities. Missed days are applied together when a caller next checks a market or trades. Prices are fixed. Trades, location, and balances persist in SQLite as each action completes.
+Far Orbit Exchange is an original BSD-2-Clause space-trading BBS door for PHP CLI. Captains share four markets, haul cargo between ports, and get 20 flight turns per UTC day. A jump uses one turn. Ports replenish four units of their specialty export per UTC day, up to 24 units. They consume up to four units of each import per day. Longwake Depot imports all three commodities. Missed days are applied together when a caller next checks a market or trades. Each port starts from its own base prices. For every four units the stock differs from 24, the bid and ask move one credit, up to six credits in either direction. Scarcity raises prices and surplus lowers them. Trades, location, and balances persist in SQLite as each action completes.
 
 ## Install on Fido For WordPress
 

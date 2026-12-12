@@ -21,6 +21,15 @@ const PORTS = [
     40 => ['Longwake Depot', [10, 30], ['ice' => [7, 16], 'fiber' => [11, 24], 'glass' => [8, 18]]],
 ];
 
+function marketPrices(int $sector, string $item, int $stock): array
+{
+    [$bid, $ask] = PORTS[$sector][2][$item];
+    $adjustment = max(-6, min(6, intdiv(STARTING_STOCK - $stock, 4)));
+    $bid = max(1, $bid + $adjustment);
+
+    return [$bid, max($bid + 1, $ask + $adjustment)];
+}
+
 final class Exchange
 {
     private PDO $db;
@@ -174,13 +183,18 @@ final class Exchange
         });
     }
 
-    public function trade(string $id, string $direction, string $item, int $quantity): string
-    {
-        return $this->write(function () use ($id, $direction, $item, $quantity): string {
+    // A numeric result is a quote that still requires confirmation.
+    public function trade(
+        string $id, int $sector, string $direction, string $item, int $quantity, ?int $confirmedTotal
+    ): int|string {
+        return $this->write(function () use ($id, $sector, $direction, $item, $quantity, $confirmedTotal): int|string {
             $this->refreshMarkets();
             $captain = $this->captain($id);
-            $sector = $captain['sector'];
-            [$bid, $ask] = PORTS[$sector][2][$item];
+            if ($captain['sector'] !== $sector) {
+                return 'Your ship has left this port. Enter a new trade command.';
+            }
+            $stock = $this->marketStock($sector)[$item];
+            [$bid, $ask] = marketPrices($sector, $item, $stock);
             $cargo = $this->query(
                 'SELECT item, units FROM cargo WHERE captain = ?', [$id]
             )->fetchAll(PDO::FETCH_KEY_PAIR);
@@ -189,11 +203,8 @@ final class Exchange
                 if ($quantity > CARGO_CAPACITY - array_sum($cargo)) {
                     return 'There is insufficient cargo space.';
                 }
-                if ($quantity > $this->marketStock($sector)[$item]) {
+                if ($quantity > $stock) {
                     return 'The port has insufficient stock.';
-                }
-                if ($cost > $captain['credits']) {
-                    return 'You have insufficient credits.';
                 }
                 $units = $quantity;
                 $credits = -$cost;
@@ -205,6 +216,14 @@ final class Exchange
                 $credits = $bid * $quantity;
             }
 
+            $total = abs($credits);
+            if ($total !== $confirmedTotal) {
+                return $total;
+            }
+            if ($captain['credits'] + $credits < 0) {
+                return 'You have insufficient credits.';
+            }
+
             $this->query('UPDATE captains SET credits = credits + ? WHERE id = ?', [$credits, $id]);
             $this->query('UPDATE markets SET stock = stock - ? WHERE sector = ? AND item = ?', [
                 $units, $sector, $item,
@@ -214,7 +233,7 @@ final class Exchange
                 [$id, $item, ($cargo[$item] ?? 0) + $units]
             );
             $verb = $direction === 'buy' ? 'Bought' : 'Sold';
-            return sprintf('%s %d units of %s for %d credits.', $verb, $quantity, COMMODITIES[$item], abs($credits));
+            return sprintf('%s %d units of %s for %d credits.', $verb, $quantity, COMMODITIES[$item], $total);
         });
     }
 }
@@ -275,6 +294,37 @@ function readCommand(): ?string
     return null;
 }
 
+function confirmTrade(Exchange $game, string $id, string $direction, string $item, int $quantity): bool
+{
+    $sector = $game->status($id)['sector'];
+    $confirmedTotal = null;
+
+    while (true) {
+        $result = $game->trade($id, $sector, $direction, $item, $quantity, $confirmedTotal);
+        if (is_string($result)) {
+            echo $result, "\n";
+            return true;
+        }
+        if ($confirmedTotal !== null) {
+            echo "The market price changed. Review the new quote.\n";
+        }
+        printf("%s %d units of %s at %d credits each. Total: %d credits.\n",
+            ucfirst($direction), $quantity, COMMODITIES[$item], intdiv($result, $quantity), $result
+        );
+        echo "Confirm trade? [y/N] ";
+        fflush(STDOUT);
+        $answer = readCommand();
+        if ($answer === null || strtolower($answer) === 'quit') {
+            return false;
+        }
+        if (!in_array(strtolower($answer), ['y', 'yes'], true)) {
+            echo "Trade canceled.\n";
+            return true;
+        }
+        $confirmedTotal = $result;
+    }
+}
+
 if (count($argv) !== 4 || !in_array($argv[3], ['ansi', 'text'], true)) {
     fwrite(STDERR, "Usage: far-orbit-exchange DOOR32.SYS STATE_DIR ansi|text\n");
     exit(2);
@@ -306,7 +356,9 @@ try {
         if (preg_match('/^jump +([0-9]{1,3})$/D', $command, $matches)) {
             echo $game->jump($id, (int) $matches[1]), "\n";
         } elseif (preg_match('/^(buy|sell) +(ice|fiber|glass) +([1-9][0-9]?)$/D', $command, $matches)) {
-            echo $game->trade($id, $matches[1], $matches[2], (int) $matches[3]), "\n";
+            if (!confirmTrade($game, $id, $matches[1], $matches[2], (int) $matches[3])) {
+                break;
+            }
         } elseif ($command === 'status') {
             report($game, $id);
         } elseif ($command === 'map') {
@@ -315,8 +367,9 @@ try {
             $sector = $game->status($id)['sector'];
             $stock = $game->market($sector);
             echo "Commodity       Stock  You pay  You receive\n";
-            foreach (PORTS[$sector][2] as $item => [$bid, $ask]) {
-                printf("%-14s %6d %8d %12d\n", $item, $stock[$item], $ask, $bid);
+            foreach (COMMODITIES as $item => $label) {
+                [$bid, $ask] = marketPrices($sector, $item, $stock[$item]);
+                printf("%-14s %6d %8d %12d\n", $label, $stock[$item], $ask, $bid);
             }
         } elseif ($command !== '') {
             if ($command !== 'help') {
