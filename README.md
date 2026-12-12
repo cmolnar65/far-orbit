@@ -12,12 +12,12 @@ Install PHP 8.1 or newer with PDO SQLite enabled. The executable uses `/usr/bin/
 
 The installer uses `sudo` for the filesystem changes. Run it again from an updated checkout to replace the executable while preserving saved games.
 
-Add and enable this card in **CM-FidoPacket → Door Settings**. Fido creates the per-card state directory beneath `/var/lib/cm-fido-doors`.
+Add and enable this card in **CM-FidoPacket → Door Settings**. The executable path is relative to `/opt/cm-fido/doors`. Fido creates the per-card state directory beneath `/var/lib/cm-fido-doors`.
 
 | Setting | Value |
 | --- | --- |
 | Name | Far Orbit Exchange |
-| Executable path | `/opt/cm-fido/doors/far-orbit-exchange/far-orbit-exchange` |
+| Executable path | `far-orbit-exchange/far-orbit-exchange` |
 | Launcher | Standard I/O with DOOR32.SYS |
 | Terminal mode | ANSI and text |
 | Encoding | UTF-8 |
