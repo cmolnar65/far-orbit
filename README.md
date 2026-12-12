@@ -1,6 +1,6 @@
 # Far Orbit Exchange
 
-Far Orbit Exchange is an original BSD-2-Clause space-trading BBS door for PHP CLI. Captains share four markets, haul cargo between ports, and get 20 flight turns per UTC day. A jump uses one turn. Ports replenish four units of their specialty export per UTC day, up to 24 units. They consume up to four units of each import per day. Longwake Depot imports all three commodities. Missed days are applied together when a caller next checks a market or trades. Each port starts from its own base prices. For every four units the stock differs from 24, the bid and ask move one credit, up to six credits in either direction. Scarcity raises prices and surplus lowers them. Trades, location, and balances persist in SQLite as each action completes.
+Far Orbit Exchange is an original BSD-2-Clause space-trading BBS door for PHP CLI. Captains share 32 markets across four regions, haul cargo between ports, and get 20 flight turns per UTC day. A jump uses one turn. Ports replenish four units of their specialty export per UTC day, up to 24 units. They consume up to four units of each import per day. Longwake Depot imports all three commodities. Missed days are applied together when a caller next checks a market or trades. Each port starts from its own base prices. For every four units the stock differs from 24, the bid and ask move one credit, up to six credits in either direction. Scarcity raises prices and surplus lowers them. Trades, location, and balances persist in SQLite as each action completes.
 
 ## Install on Fido For WordPress
 
@@ -24,13 +24,17 @@ Add and enable this card in **CM-FidoPacket → Door Settings**. The executable 
 | Time limit | 10 minutes |
 | JSON argument list | `["{dropfile}", "{state}", "{mode}"]` |
 
-Approved callers can open the door from the Node menu using Telnet or SSH. Enter `map` to see every sector with its specialty and jump connections. The map marks your current sector with `*` and reachable neighbors with `+`. Enter `market` to see prices, `jump 20` to fly from sector 10, and `quit` to return to Doors.
+Approved callers can open the door from the Node menu using Telnet or SSH. Enter `map` to see every sector with its specialty and jump connections. The map marks your current sector with `*` and reachable neighbors with `+`. Enter `route 320` or `R 320` to display a shortest route and its cost in turns. Planning a route does not move your ship. Enter `market` to see prices, `jump 20` to fly from sector 10, and `quit` to return to Doors.
 
 ### Shipyard and shortcuts
 
 Longwake Depot in sector 40 has a shipyard. Enter `shipyard` (`Y`) to see your capacity and the next price or `upgrade` (`U`) to request a purchase. Captains start with 12 cargo units. Upgrading to 18 costs 120 credits, and upgrading from 18 to 24 costs 240 credits.
 
-Shortcuts are case-insensitive. Use `S` for status, `M` for map, `P` for market, `J` for jump, `B` for buy, `E` for sell, `Y` for shipyard, `U` for upgrade, `H` for help, and `Q` to quit.
+Shortcuts are case-insensitive. Use `S` for status, `M` for map, `P` for market, `J` for jump, `R` for route, `B` for buy, `E` for sell, `Y` for shipyard, `U` for upgrade, `H` for help, and `Q` to quit.
+
+### Trading routes
+
+For a short run, buy water ice at Morrow Anchorage (10) and sell it at Kite Array (20). At baseline prices, the spread is four credits per unit over one jump. For a longer haul, buy optical glass at Halcyon Shelf (30) and take it to Aster Observatory (320). At baseline prices, the spread is 20 credits per unit. Check live quotes at each port because stock changes the price.
 
 Existing games keep their player records, cargo, and market inventory when upgraded. Older saves start with 12 cargo units. Daily market updates start from the date the upgraded door first opens the database.
 

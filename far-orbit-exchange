@@ -9,22 +9,90 @@ const SHIPYARD_SECTOR = 40;
 const CARGO_UPGRADES = [12 => [18, 120], 18 => [24, 240]];
 const SHORTCUTS = [
     'j' => 'jump', 'b' => 'buy', 'e' => 'sell', 's' => 'status', 'm' => 'map',
-    'p' => 'market', 'y' => 'shipyard', 'u' => 'upgrade', 'h' => 'help', 'q' => 'quit',
+    'p' => 'market', 'r' => 'route', 'y' => 'shipyard', 'u' => 'upgrade', 'h' => 'help', 'q' => 'quit',
 ];
 const STARTING_STOCK = 24;
 const DAILY_STOCK_CHANGE = 4;
+const REGIONS = [
+    'Inner Ring' => [10, 20, 30, 40, 50, 60, 70, 80],
+    'Copper Reach' => [90, 100, 110, 120, 130, 140, 150, 160],
+    'Cinder Belt' => [170, 180, 190, 200, 210, 220, 230, 240],
+    'Outer Verge' => [250, 260, 270, 280, 290, 300, 310, 320],
+];
+const ICE_PORT = ['ice' => [4, 8], 'fiber' => [14, 22], 'glass' => [12, 21]];
+const FIBER_PORT = ['ice' => [12, 20], 'fiber' => [4, 8], 'glass' => [13, 23]];
+const GLASS_PORT = ['ice' => [13, 21], 'fiber' => [12, 21], 'glass' => [5, 9]];
+const IMPORT_PORT = ['ice' => [11, 20], 'fiber' => [13, 22], 'glass' => [14, 24]];
+const OBSERVATORY_MARKET = ['ice' => [14, 23], 'fiber' => [15, 25], 'glass' => [30, 44]];
+
 const SPECIALTIES = [
     10 => ['Ice refinery', 'ice'],
     20 => ['Fiber mill', 'fiber'],
     30 => ['Glassworks', 'glass'],
     40 => ['Import depot', null],
+    50 => ['Ice refinery', 'ice'],
+    60 => ['Fiber mill', 'fiber'],
+    70 => ['Glassworks', 'glass'],
+    80 => ['Import depot', null],
+    90 => ['Ice refinery', 'ice'],
+    100 => ['Fiber mill', 'fiber'],
+    110 => ['Glassworks', 'glass'],
+    120 => ['Import depot', null],
+    130 => ['Ice refinery', 'ice'],
+    140 => ['Fiber mill', 'fiber'],
+    150 => ['Glassworks', 'glass'],
+    160 => ['Import depot', null],
+    170 => ['Ice refinery', 'ice'],
+    180 => ['Fiber mill', 'fiber'],
+    190 => ['Glassworks', 'glass'],
+    200 => ['Import depot', null],
+    210 => ['Ice refinery', 'ice'],
+    220 => ['Fiber mill', 'fiber'],
+    230 => ['Glassworks', 'glass'],
+    240 => ['Import depot', null],
+    250 => ['Ice refinery', 'ice'],
+    260 => ['Fiber mill', 'fiber'],
+    270 => ['Glassworks', 'glass'],
+    280 => ['Import depot', null],
+    290 => ['Ice refinery', 'ice'],
+    300 => ['Fiber mill', 'fiber'],
+    310 => ['Glassworks', 'glass'],
+    320 => ['Research station', null],
 ];
 const COMMODITIES = ['ice' => 'Water ice', 'fiber' => 'Spun fiber', 'glass' => 'Optical glass'];
 const PORTS = [
     10 => ['Morrow Anchorage', [20, 40], ['ice' => [4, 9], 'fiber' => [10, 21], 'glass' => [9, 16]]],
     20 => ['Kite Array', [10, 30], ['ice' => [8, 18], 'fiber' => [4, 8], 'glass' => [11, 24]]],
     30 => ['Halcyon Shelf', [20, 40], ['ice' => [10, 23], 'fiber' => [9, 19], 'glass' => [5, 10]]],
-    40 => ['Longwake Depot', [10, 30], ['ice' => [7, 16], 'fiber' => [11, 24], 'glass' => [8, 18]]],
+    40 => ['Longwake Depot', [10, 30, 50], ['ice' => [7, 16], 'fiber' => [11, 24], 'glass' => [8, 18]]],
+    50 => ['Bracken Relay', [40, 60, 80], ICE_PORT],
+    60 => ['Tin Lantern', [50, 70], FIBER_PORT],
+    70 => ['Low Meridian', [60, 80], GLASS_PORT],
+    80 => ['Cairn Junction', [50, 70, 90], IMPORT_PORT],
+    90 => ['Sable Landing', [80, 100, 150], ICE_PORT],
+    100 => ['Hearthwake', [90, 110], FIBER_PORT],
+    110 => ['Rill Station', [100, 120], GLASS_PORT],
+    120 => ['Tern Crossing', [110, 130], IMPORT_PORT],
+    130 => ['Lantern Mere', [120, 140], ICE_PORT],
+    140 => ['Wicker Point', [130, 150], FIBER_PORT],
+    150 => ['Copper Reach', [90, 140, 160], GLASS_PORT],
+    160 => ['Plover Terminal', [150, 170, 220], IMPORT_PORT],
+    170 => ['Slate Docks', [160, 180, 230], ICE_PORT],
+    180 => ['Gannet Relay', [170, 190], FIBER_PORT],
+    190 => ['Vale Transfer', [180, 200], GLASS_PORT],
+    200 => ['Mist Anchorage', [190, 210], IMPORT_PORT],
+    210 => ['Flint Causeway', [200, 220], ICE_PORT],
+    220 => ['Salt Terrace', [160, 210, 230], FIBER_PORT],
+    230 => ['Cinder Spire', [170, 220, 240], GLASS_PORT],
+    240 => ['Ash Basin', [230, 250], IMPORT_PORT],
+    250 => ['Deep Survey', [240, 260, 300], ICE_PORT],
+    260 => ['Dust Quay', [250, 270], FIBER_PORT],
+    270 => ['Needle Array', [260, 280], GLASS_PORT],
+    280 => ['Drift Exchange', [270, 290], IMPORT_PORT],
+    290 => ['Lark Horizon', [280, 300], ICE_PORT],
+    300 => ['Ember Roads', [250, 290, 310], FIBER_PORT],
+    310 => ['Far Lantern', [300, 320], GLASS_PORT],
+    320 => ['Aster Observatory', [310], OBSERVATORY_MARKET],
 ];
 
 function marketPrices(int $sector, string $item, int $stock): array
@@ -289,12 +357,62 @@ function sectorMap(int $currentSector, bool $ansi): void
     echo "Sector map (* current sector, + reachable in one flight turn)\n";
     echo "  Sector  Port                 Specialty       Jump connections\n";
     $reachable = PORTS[$currentSector][1];
-    foreach (PORTS as $sector => [$port, $routes]) {
-        $marker = $sector === $currentSector ? '*' : (in_array($sector, $reachable, true) ? '+' : ' ');
-        $row = sprintf("%s %6d  %-19s  %-14s  %s", $marker, $sector, $port, $sector === SHIPYARD_SECTOR ? 'Shipyard' : SPECIALTIES[$sector][0], implode(', ', $routes));
-        echo $ansi && $marker === '*' ? "\033[1;36m$row\033[0m\n" : "$row\n";
+    foreach (REGIONS as $region => $sectors) {
+        echo $ansi ? "\n\033[1;34m$region\033[0m\n" : "\n$region\n";
+        foreach ($sectors as $sector) {
+            [$port, $routes] = PORTS[$sector];
+            $marker = $sector === $currentSector ? '*' : (in_array($sector, $reachable, true) ? '+' : ' ');
+            $specialty = $sector === SHIPYARD_SECTOR ? 'Shipyard' : SPECIALTIES[$sector][0];
+            $row = sprintf("%s %6d  %-19s  %-16s  %s", $marker, $sector, $port, $specialty, implode(', ', $routes));
+            echo $ansi && $marker === '*' ? "\033[1;36m$row\033[0m\n" : "$row\n";
+        }
     }
     echo "Shipyard: cargo upgrades at Longwake Depot, an import depot.\n";
+}
+
+function shortestRoute(int $origin, int $destination): array
+{
+    $queue = new SplQueue();
+    $queue->enqueue($origin);
+    $previous = [$origin => null];
+    while (!$queue->isEmpty()) {
+        $sector = $queue->dequeue();
+        if ($sector === $destination) {
+            $route = [];
+            for ($position = $sector; $position !== null; $position = $previous[$position]) {
+                $route[] = $position;
+            }
+            return array_reverse($route);
+        }
+
+        foreach (PORTS[$sector][1] as $neighbor) {
+            if (!array_key_exists($neighbor, $previous)) {
+                $previous[$neighbor] = $sector;
+                $queue->enqueue($neighbor);
+            }
+        }
+    }
+
+    return [];
+}
+
+function showRoute(array $captain, int $destination): void
+{
+    if (!isset(PORTS[$destination])) {
+        echo "Unknown sector. Enter map (M) to list sectors.\n";
+        return;
+    }
+
+    $route = shortestRoute($captain['sector'], $destination);
+    if ($route === []) {
+        echo "No route to that sector.\n";
+        return;
+    }
+
+    $turns = count($route) - 1;
+    printf("Route to %s: %s\nFlight turns required: %d. Remaining today: %d.\n",
+        PORTS[$destination][0], implode(' -> ', $route), $turns, $captain['turns']
+    );
 }
 
 function readCommand(): ?string
@@ -410,12 +528,20 @@ if (!preg_match('/^[1-9][0-9]{0,17}$/D', $id)) {
 try {
     $game = new Exchange($directory);
     $game->register($id);
-    echo $mode === 'ansi' ? "\033[1;36mFar Orbit Exchange\033[0m\n" : "Far Orbit Exchange\n";
+    $ansi = $mode === 'ansi';
+    if ($ansi) {
+        echo "\033[2J\033[H\033[1;36m";
+        echo "+--------------------------------------+\n";
+        echo "|          FAR ORBIT EXCHANGE          |\n";
+        echo "+--------------------------------------+\033[0m\n";
+    } else {
+        echo "Far Orbit Exchange\n";
+    }
     echo "Commands end with Enter. Type map for routes or help for commands.\n";
     report($game, $id);
 
     while (true) {
-        echo "\nExchange> ";
+        echo $ansi ? "\n\033[1;36mExchange>\033[0m " : "\nExchange> ";
         fflush(STDOUT);
         $line = readCommand();
         if ($line === null) {
@@ -429,6 +555,8 @@ try {
         }
         if (preg_match('/^jump +([0-9]{1,3})$/D', $command, $matches)) {
             echo $game->jump($id, (int) $matches[1]), "\n";
+        } elseif (preg_match('/^route +([0-9]{1,3})$/D', $command, $matches)) {
+            showRoute($game->status($id), (int) $matches[1]);
         } elseif (preg_match('/^(buy|sell) +([a-z]+(?: +[a-z]+)*) +([1-9][0-9]?)$/D', $command, $matches)) {
             $name = preg_replace('/ +/', ' ', $matches[2]);
             $item = isset(COMMODITIES[$name]) ? $name : array_search($name, array_map('strtolower', COMMODITIES), true);
@@ -444,7 +572,7 @@ try {
         } elseif ($command === 'status') {
             report($game, $id);
         } elseif ($command === 'map') {
-            sectorMap($game->status($id)['sector'], $mode === 'ansi');
+            sectorMap($game->status($id)['sector'], $ansi);
         } elseif ($command === 'market') {
             $sector = $game->status($id)['sector'];
             $stock = $game->market($sector);
@@ -457,7 +585,7 @@ try {
             if ($command !== 'help') {
                 echo "Unknown command.\n";
             }
-            echo "STATUS (S) | MAP (M) | MARKET (P) | JUMP (J) SECTOR\n";
+            echo "STATUS (S) | MAP (M) | MARKET (P) | JUMP (J) SECTOR\nROUTE (R) SECTOR\n";
             echo "BUY (B) ITEM QTY | SELL (E) ITEM QTY | SHIPYARD (Y) | UPGRADE (U)\n";
             echo "HELP (H) | QUIT (Q)\n";
             echo "Use a commodity name or code, e.g. B WATER ICE 2 or B ICE 2.\nFlight turns reset at midnight UTC.\n";
