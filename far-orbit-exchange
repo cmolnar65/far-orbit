@@ -9,6 +9,7 @@ const SHIPYARD_SECTOR = 40;
 const CARGO_UPGRADES = [12 => [18, 120], 18 => [24, 240]];
 const SHORTCUTS = [
     'j' => 'jump', 'b' => 'buy', 'e' => 'sell', 's' => 'status', 'm' => 'map',
+    'f' => 'freight', 'a' => 'accept', 'd' => 'deliver', 'x' => 'abandon',
     'p' => 'market', 'r' => 'route', 'y' => 'shipyard', 'u' => 'upgrade', 'h' => 'help', 'q' => 'quit',
 ];
 const STARTING_STOCK = 24;
@@ -95,6 +96,18 @@ const PORTS = [
     320 => ['Aster Observatory', [310], OBSERVATORY_MARKET],
 ];
 
+// Offer code => [origin, destination, reserved holds, payout].
+const FREIGHT_OFFERS = [
+    1 => [10, 20, 4, 12],
+    2 => [20, 30, 6, 18],
+    3 => [30, 40, 4, 12],
+    4 => [40, 10, 6, 18],
+    5 => [40, 160, 14, 108],
+    6 => [160, 40, 14, 108],
+    7 => [160, 320, 20, 190],
+    8 => [320, 160, 20, 190],
+];
+
 function marketPrices(int $sector, string $item, int $stock): array
 {
     [$bid, $ask] = PORTS[$sector][2][$item];
@@ -131,6 +144,13 @@ final class Exchange
                     item TEXT NOT NULL,
                     units INTEGER NOT NULL CHECK (units >= 0),
                     PRIMARY KEY (captain, item)
+                );
+                CREATE TABLE IF NOT EXISTS freight (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    captain TEXT NOT NULL UNIQUE REFERENCES captains(id),
+                    destination INTEGER NOT NULL,
+                    holds INTEGER NOT NULL CHECK (holds > 0),
+                    payout INTEGER NOT NULL CHECK (payout > 0)
                 );
                 CREATE TABLE IF NOT EXISTS market_calendar (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -206,7 +226,57 @@ final class Exchange
             $captain['cargo'] = $this->query(
                 'SELECT item, units FROM cargo WHERE captain = ?', [$id]
             )->fetchAll(PDO::FETCH_KEY_PAIR);
+            $captain['freight'] = $this->activeFreight($id);
             return $captain;
+        });
+    }
+
+    private function activeFreight(string $id): ?array
+    {
+        $row = $this->query('SELECT * FROM freight WHERE captain = ?', [$id])->fetch(PDO::FETCH_ASSOC);
+        return $row === false ? null : $row;
+    }
+
+    public function acceptFreight(string $id, int $offer): string
+    {
+        return $this->write(function () use ($id, $offer): string {
+            [$origin, $destination, $holds, $payout] = FREIGHT_OFFERS[$offer];
+            $captain = $this->captain($id);
+            if ($captain['sector'] !== $origin) {
+                return 'This offer is available only at its departure port.';
+            }
+            if ($this->activeFreight($id) !== null) {
+                return 'You already have an active freight contract.';
+            }
+            $used = (int) $this->query('SELECT COALESCE(SUM(units), 0) FROM cargo WHERE captain = ?', [$id])->fetchColumn();
+            if ($holds > $captain['capacity'] - $used) {
+                return 'There is insufficient free cargo space for this contract.';
+            }
+
+            $this->query('INSERT INTO freight (captain, destination, holds, payout) VALUES (?, ?, ?, ?)', [
+                $id, $destination, $holds, $payout,
+            ]);
+            return sprintf('Contract accepted. %d holds reserved for sector %d.', $holds, $destination);
+        });
+    }
+
+    public function finishFreight(string $id, int $contractId, bool $deliver): string
+    {
+        return $this->write(function () use ($id, $contractId, $deliver): string {
+            $contract = $this->activeFreight($id);
+            if ($contract === null || $contract['id'] !== $contractId) {
+                return 'This freight contract is no longer active.';
+            }
+            if ($deliver && $this->captain($id)['sector'] !== $contract['destination']) {
+                return 'You can deliver this freight only at its destination.';
+            }
+
+            $this->query('DELETE FROM freight WHERE id = ?', [$contractId]);
+            if (!$deliver) {
+                return 'Contract abandoned. Cargo holds released.';
+            }
+            $this->query('UPDATE captains SET credits = credits + ? WHERE id = ?', [$contract['payout'], $id]);
+            return sprintf('Freight delivered. You received %d credits.', $contract['payout']);
         });
     }
 
@@ -299,7 +369,8 @@ final class Exchange
             )->fetchAll(PDO::FETCH_KEY_PAIR);
             if ($direction === 'buy') {
                 $cost = $ask * $quantity;
-                if ($quantity > $captain['capacity'] - array_sum($cargo)) {
+                $reserved = $this->activeFreight($id)['holds'] ?? 0;
+                if ($quantity > $captain['capacity'] - array_sum($cargo) - $reserved) {
                     return 'There is insufficient cargo space.';
                 }
                 if ($quantity > $stock) {
@@ -345,8 +416,11 @@ function report(Exchange $game, string $id): void
     printf(
         "Sector %d | %s | %d credits | %d flight turns\nCargo %d/%d | Routes %s\n",
         $sector, $port, $captain['credits'], $captain['turns'],
-        array_sum($captain['cargo']), $captain['capacity'], implode(', ', $routes)
+        array_sum($captain['cargo']) + ($captain['freight']['holds'] ?? 0), $captain['capacity'], implode(', ', $routes)
     );
+    if ($captain['freight'] !== null) {
+        printf("  Freight: %d reserved holds for sector %d\n", $captain['freight']['holds'], $captain['freight']['destination']);
+    }
     foreach (COMMODITIES as $item => $label) {
         printf("  %-22s %2d aboard\n", "$label ($item)", $captain['cargo'][$item] ?? 0);
     }
@@ -453,6 +527,75 @@ function confirmation(string $prompt): ?bool
         return null;
     }
     return in_array(strtolower($answer), ['y', 'yes'], true);
+}
+
+function showFreight(array $captain): void
+{
+    $contract = $captain['freight'];
+    if ($contract !== null) {
+        $destination = $contract['destination'];
+        $turns = count(shortestRoute($captain['sector'], $destination)) - 1;
+        printf("Active freight to %s (%d): %d holds, %d credits, %d turns away.\n",
+            PORTS[$destination][0], $destination, $contract['holds'], $contract['payout'], $turns
+        );
+        echo "Use deliver (D) at the destination or abandon (X) to release the holds.\n";
+        return;
+    }
+
+    $available = false;
+    foreach (FREIGHT_OFFERS as $offer => [$origin, $destination, $holds, $payout]) {
+        if ($origin === $captain['sector']) {
+            $available = true;
+            showFreightOffer($offer, $origin, $destination, $holds, $payout);
+        }
+    }
+    echo $available ? "Use accept (A) followed by the offer number.\n" : "This port has no freight offers.\n";
+}
+
+function showFreightOffer(int $offer, int $origin, int $destination, int $holds, int $payout): void
+{
+    $turns = count(shortestRoute($origin, $destination)) - 1;
+    printf("Offer %d to %s (%d): %d holds, %d credits, %d flight turns.\n",
+        $offer, PORTS[$destination][0], $destination, $holds, $payout, $turns
+    );
+}
+
+function confirmFreight(Exchange $game, string $id, string $command, ?int $offer = null): bool
+{
+    $captain = $game->status($id);
+    $contract = $captain['freight'];
+    if ($command === 'accept') {
+        if (!isset(FREIGHT_OFFERS[$offer]) || FREIGHT_OFFERS[$offer][0] !== $captain['sector']) {
+            echo "That offer is unavailable at this port. Use freight (F) to see local offers.\n";
+            return true;
+        }
+        if ($contract !== null) {
+            echo "You already have an active freight contract.\n";
+            return true;
+        }
+        showFreightOffer($offer, ...FREIGHT_OFFERS[$offer]);
+        $confirmed = confirmation('Accept contract?');
+        if ($confirmed === null) {
+            return false;
+        }
+        echo $confirmed ? $game->acceptFreight($id, $offer) : 'Offer declined.', "\n";
+        return true;
+    }
+
+    if ($contract === null) {
+        echo "You have no active freight contract.\n";
+        return true;
+    }
+    if ($command === 'deliver') {
+        echo $game->finishFreight($id, $contract['id'], true), "\n";
+        return true;
+    }
+    $confirmed = confirmation('Abandon contract and forfeit the payout?');
+    if ($confirmed === null) {
+        return false;
+    }
+    echo $confirmed ? $game->finishFreight($id, $contract['id'], false) : 'Contract kept.', "\n";
+    return true;
 }
 
 function shipyard(Exchange $game, string $id, bool $purchase): bool
@@ -565,6 +708,16 @@ try {
             } elseif (!confirmTrade($game, $id, $matches[1], $item, (int) $matches[3])) {
                 break;
             }
+        } elseif ($command === 'freight') {
+            showFreight($game->status($id));
+        } elseif (preg_match('/^accept +([1-9][0-9]?)$/D', $command, $matches)) {
+            if (!confirmFreight($game, $id, 'accept', (int) $matches[1])) {
+                break;
+            }
+        } elseif ($command === 'deliver' || $command === 'abandon') {
+            if (!confirmFreight($game, $id, $command)) {
+                break;
+            }
         } elseif ($command === 'shipyard' || $command === 'upgrade') {
             if (!shipyard($game, $id, $command === 'upgrade')) {
                 break;
@@ -587,6 +740,7 @@ try {
             }
             echo "STATUS (S) | MAP (M) | MARKET (P) | JUMP (J) SECTOR\nROUTE (R) SECTOR\n";
             echo "BUY (B) ITEM QTY | SELL (E) ITEM QTY | SHIPYARD (Y) | UPGRADE (U)\n";
+            echo "FREIGHT (F) | ACCEPT (A) OFFER | DELIVER (D) | ABANDON (X)\n";
             echo "HELP (H) | QUIT (Q)\n";
             echo "Use a commodity name or code, e.g. B WATER ICE 2 or B ICE 2.\nFlight turns reset at midnight UTC.\n";
         }

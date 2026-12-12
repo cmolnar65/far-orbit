@@ -36,6 +36,12 @@ Shortcuts are case-insensitive. Use `S` for status, `M` for map, `P` for market,
 
 For a short run, buy water ice at Morrow Anchorage (10) and sell it at Kite Array (20). At baseline prices, the spread is four credits per unit over one jump. For a longer haul, buy optical glass at Halcyon Shelf (30) and take it to Aster Observatory (320). At baseline prices, the spread is 20 credits per unit. Check live quotes at each port because stock changes the price.
 
+### Freight contracts
+
+Enter `freight` (`F`) to view offers at your port or check your active delivery. Offers list the destination, required holds, payout, and shortest travel time in flight turns. For example, at Morrow Anchorage (10), enter `A 1` and confirm to reserve four holds for a delivery to Kite Array (20). Jump there and enter `deliver` (`D`) to collect 12 credits.
+
+Each captain can carry one contract across sessions. Reserved holds reduce the space available for market purchases. Use `abandon` (`X`) and confirm to release the holds and forfeit the payout. Offers are repeatable and have no deadlines. Longwake Depot (40), Plover Terminal (160), and Aster Observatory (320) offer longer jobs for upgraded ships.
+
 Existing games keep their player records, cargo, and market inventory when upgraded. Older saves start with 12 cargo units. Daily market updates start from the date the upgraded door first opens the database.
 
 ## Run on another BBS
