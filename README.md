@@ -48,6 +48,10 @@ Use `board` (`O`) to see open requests and your own requests or claims. At the p
 
 A hauler uses `claim` (`C`) with the request number, acquires the commodity through the market, and takes the full quantity to the posted port. `handoff` (`G`) with the request number transfers the cargo directly into the requester's reserved holds, even if the requester is offline, and pays the hauler. The hauler can reopen the request with `release` (`V`). The requester can refund the payout and free the reserved holds with `cancel` (`Z`) while the request is unclaimed. These jobs share the delivery ranking with the built-in freight offers.
 
+Claims expire after 72 hours. An expired claim reopens the request with the payout and reserved holds intact. The requester can then cancel for a refund, and the former hauler keeps any market cargo. Claims already active when this version first opens the database get a fresh 72-hour window.
+
+Use `dispatch` (`I`) for your posted request and claims, the shortest travel cost from your sector, goods still needed for each claim, and the expiry time. Delivery and payout notices appear on the next call. The captain's log retains the activity afterward.
+
 ### Captain's log and rankings
 
 Use `log` (`L`) to see your last ten trades, freight deliveries, and cargo upgrades, including the port and the change in credits. Log times are UTC. New entries start with the first action after this update.

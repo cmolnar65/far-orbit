@@ -4,12 +4,13 @@
 declare(strict_types=1);
 
 const DAILY_TURNS = 20;
+const CLAIM_SECONDS = 72 * 60 * 60;
 const STARTING_CAPACITY = 12;
 const SHIPYARD_SECTOR = 40;
 const CARGO_UPGRADES = [12 => [18, 120], 18 => [24, 240]];
 const SHORTCUTS = [
     'j' => 'jump', 'b' => 'buy', 'e' => 'sell', 's' => 'status', 'm' => 'map',
-    'o' => 'board', 'w' => 'post', 'c' => 'claim', 'g' => 'handoff', 'v' => 'release', 'z' => 'cancel',
+    'i' => 'dispatch', 'o' => 'board', 'w' => 'post', 'c' => 'claim', 'g' => 'handoff', 'v' => 'release', 'z' => 'cancel',
     'l' => 'log', 't' => 'rankings', 'n' => 'name',
     'f' => 'freight', 'a' => 'accept', 'd' => 'deliver', 'x' => 'abandon',
     'p' => 'market', 'r' => 'route', 'y' => 'shipyard', 'u' => 'upgrade', 'h' => 'help', 'q' => 'quit',
@@ -162,6 +163,12 @@ final class Exchange
                 );
                 CREATE INDEX IF NOT EXISTS captain_log_recent ON captain_log(captain, id);
                 CREATE INDEX IF NOT EXISTS captain_log_delivery ON captain_log(captain) WHERE event = \'DELIVERY\';
+                CREATE TABLE IF NOT EXISTS dispatch_notices (
+                    id INTEGER PRIMARY KEY,
+                    captain TEXT NOT NULL REFERENCES captains(id),
+                    message TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS dispatch_notices_captain ON dispatch_notices(captain, id);
                 CREATE TABLE IF NOT EXISTS player_requests (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     requester TEXT NOT NULL UNIQUE REFERENCES captains(id),
@@ -192,6 +199,13 @@ final class Exchange
             $columns = $this->db->query('PRAGMA table_info(captains)')->fetchAll(PDO::FETCH_ASSOC);
             if (!in_array('capacity', array_column($columns, 'name'), true)) {
                 $this->db->exec('ALTER TABLE captains ADD COLUMN capacity INTEGER NOT NULL DEFAULT ' . STARTING_CAPACITY);
+            }
+            $requestColumns = $this->db->query('PRAGMA table_info(player_requests)')->fetchAll(PDO::FETCH_ASSOC);
+            if (!in_array('claim_expires', array_column($requestColumns, 'name'), true)) {
+                $this->db->exec('ALTER TABLE player_requests ADD COLUMN claim_expires INTEGER');
+                $this->query('UPDATE player_requests SET claim_expires = ? WHERE hauler IS NOT NULL', [
+                    time() + CLAIM_SECONDS,
+                ]);
             }
             $this->query('INSERT OR IGNORE INTO market_calendar VALUES (1, ?)', [gmdate('Y-m-d')]);
             foreach (PORTS as $sector => [, , $prices]) {
@@ -300,9 +314,29 @@ final class Exchange
         return (int) $this->query('SELECT units FROM player_requests WHERE requester = ?', [$id])->fetchColumn();
     }
 
+    private function expireClaims(int $now): void
+    {
+        $this->query('UPDATE player_requests SET hauler = NULL, claim_expires = NULL
+            WHERE claim_expires <= ?', [$now]);
+    }
+
+    public function deliveryNotices(string $id): array
+    {
+        return $this->write(function () use ($id): array {
+            $notices = $this->query('SELECT id, message FROM dispatch_notices
+                WHERE captain = ? ORDER BY id LIMIT 10', [$id])->fetchAll(PDO::FETCH_KEY_PAIR);
+            if ($notices !== []) {
+                $this->query('DELETE FROM dispatch_notices WHERE captain = ? AND id <= ?', [$id, max(array_keys($notices))]);
+            }
+            return $notices;
+        });
+    }
+
     public function playerRequests(string $id): array
     {
-        return $this->query('SELECT p.*, CASE
+        return $this->write(function () use ($id): array {
+            $this->expireClaims(time());
+            return $this->query('SELECT p.*, CASE
                 WHEN p.requester = ? THEN \'Your request\'
                 WHEN p.hauler = ? THEN \'Your claim\'
                 ELSE \'Open\' END AS relationship
@@ -310,6 +344,7 @@ final class Exchange
             WHERE p.requester = ? OR p.hauler = ? OR p.hauler IS NULL
             ORDER BY CASE WHEN p.requester = ? OR p.hauler = ? THEN 0 ELSE 1 END, p.id',
             [$id, $id, $id, $id, $id, $id])->fetchAll(PDO::FETCH_ASSOC);
+        });
     }
 
     public function postRequest(string $id, int $sector, string $item, int $units, int $payout): string
@@ -342,6 +377,8 @@ final class Exchange
     public function manageRequest(string $id, int $number, string $action): string
     {
         return $this->write(function () use ($id, $number, $action): string {
+            $now = time();
+            $this->expireClaims($now);
             $request = $this->query('SELECT * FROM player_requests WHERE id = ?', [$number])->fetch(PDO::FETCH_ASSOC);
             if ($request === false) {
                 return 'That request is no longer available.';
@@ -350,8 +387,8 @@ final class Exchange
                 if ($request['requester'] === $id || $request['hauler'] !== null) {
                     return 'That request is unavailable to claim.';
                 }
-                $this->query('UPDATE player_requests SET hauler = ? WHERE id = ?', [$id, $number]);
-                return "Claimed request #$number.";
+                $this->query('UPDATE player_requests SET hauler = ?, claim_expires = ? WHERE id = ?', [$id, $now + CLAIM_SECONDS, $number]);
+                return "Claimed request #$number. Deliver within 72 hours.";
             }
             if ($action === 'cancel') {
                 if ($request['requester'] !== $id || $request['hauler'] !== null) {
@@ -366,7 +403,7 @@ final class Exchange
                 return 'You do not hold this claim.';
             }
             if ($action === 'release') {
-                $this->query('UPDATE player_requests SET hauler = NULL WHERE id = ?', [$number]);
+                $this->query('UPDATE player_requests SET hauler = NULL, claim_expires = NULL WHERE id = ?', [$number]);
                 return "Released claim on request #$number.";
             }
 
@@ -391,6 +428,11 @@ final class Exchange
             $this->query('DELETE FROM player_requests WHERE id = ?', [$number]);
             $this->logActivity($id, 'DELIVERY', $sector, "Delivered request #$number", $request['payout']);
             $this->logActivity($request['requester'], 'REQUEST', $sector, "Received cargo for request #$number", 0);
+            $this->query('INSERT INTO dispatch_notices (captain, message) VALUES (?, ?), (?, ?)', [
+                $request['requester'], "Request #$number arrived: $units x " . COMMODITIES[$item] .
+                    ". Payout released: {$request['payout']} credits.",
+                $id, "Request #$number completed. Payout received: {$request['payout']} credits.",
+            ]);
             return "Request #$number delivered. You received {$request['payout']} credits.";
         });
     }
@@ -734,6 +776,42 @@ function commodityCode(string $name): string|false
     return isset(COMMODITIES[$name]) ? $name : array_search($name, array_map('strtolower', COMMODITIES), true);
 }
 
+function showDispatch(array $captain, array $requests): void
+{
+    echo "Personal dispatch\n";
+    $hasDispatch = false;
+    foreach ($requests as $request) {
+        if ($request['relationship'] === 'Open') {
+            continue;
+        }
+        $hasDispatch = true;
+        $destination = $request['destination'];
+        $turns = count(shortestRoute($captain['sector'], $destination)) - 1;
+        $item = $request['item'];
+        printf("#%d | %s | %d x %s | %s (%d) | %d credits | %d flight turns\n",
+            $request['id'], $request['relationship'], $request['units'], COMMODITIES[$item],
+            PORTS[$destination][0], $destination, $request['payout'], $turns
+        );
+        if ($request['relationship'] === 'Your claim') {
+            printf("  Cargo still needed: %d units.\n",
+                max(0, $request['units'] - ($captain['cargo'][$item] ?? 0))
+            );
+        }
+        if ($request['claim_expires'] === null) {
+            echo "  Open for claim.\n";
+        } else {
+            $minutes = (int) ceil(max(0, $request['claim_expires'] - time()) / 60);
+            printf("  Claim expires %s UTC (%dh %02dm remaining).\n",
+                gmdate('Y-m-d H:i', $request['claim_expires']), intdiv($minutes, 60), $minutes % 60
+            );
+        }
+    }
+    if (!$hasDispatch) {
+        echo "No posted request or active claims.\n";
+    }
+    echo "Use log (L) for recent delivery and payout history.\n";
+}
+
 function showRequestBoard(array $requests): void
 {
     echo "Player requests\n";
@@ -925,6 +1003,13 @@ try {
     }
     echo "Commands end with Enter. Type map for routes or help for commands.\n";
     report($game, $id);
+    $notices = $game->deliveryNotices($id);
+    if ($notices !== []) {
+        echo "\nDelivery notices\n";
+        foreach ($notices as $notice) {
+            echo "  $notice\n";
+        }
+    }
 
     while (true) {
         echo $ansi ? "\n\033[1;36mExchange>\033[0m " : "\nExchange> ";
@@ -962,6 +1047,8 @@ try {
             } else {
                 echo $game->setPublicName($id, $name), "\n";
             }
+        } elseif ($command === 'dispatch') {
+            showDispatch($game->status($id), $game->playerRequests($id));
         } elseif ($command === 'board') {
             showRequestBoard($game->playerRequests($id));
         } elseif (preg_match('/^post +([a-z]+(?: +[a-z]+)*) +([1-9][0-9]?) +([1-9][0-9]{0,6})$/D', $command, $matches)) {
@@ -1003,7 +1090,7 @@ try {
             echo "STATUS (S) | MAP (M) | MARKET (P) | JUMP (J) SECTOR\nROUTE (R) SECTOR\n";
             echo "BUY (B) ITEM QTY | SELL (E) ITEM QTY | SHIPYARD (Y) | UPGRADE (U)\n";
             echo "FREIGHT (F) | ACCEPT (A) OFFER | DELIVER (D) | ABANDON (X)\n";
-            echo "BOARD (O) | POST (W) ITEM QTY PAYOUT | CLAIM (C) REQUEST\n";
+            echo "DISPATCH (I) | BOARD (O) | POST (W) ITEM QTY PAYOUT | CLAIM (C) REQUEST\n";
             echo "HANDOFF (G) REQUEST | RELEASE (V) REQUEST | CANCEL (Z) REQUEST\n";
             echo "LOG (L) | RANKINGS (T) | NAME (N) PUBLIC NAME\n";
             echo "HELP (H) | QUIT (Q)\n";
