@@ -9,6 +9,7 @@ const SHIPYARD_SECTOR = 40;
 const CARGO_UPGRADES = [12 => [18, 120], 18 => [24, 240]];
 const SHORTCUTS = [
     'j' => 'jump', 'b' => 'buy', 'e' => 'sell', 's' => 'status', 'm' => 'map',
+    'o' => 'board', 'w' => 'post', 'c' => 'claim', 'g' => 'handoff', 'v' => 'release', 'z' => 'cancel',
     'l' => 'log', 't' => 'rankings', 'n' => 'name',
     'f' => 'freight', 'a' => 'accept', 'd' => 'deliver', 'x' => 'abandon',
     'p' => 'market', 'r' => 'route', 'y' => 'shipyard', 'u' => 'upgrade', 'h' => 'help', 'q' => 'quit',
@@ -161,6 +162,15 @@ final class Exchange
                 );
                 CREATE INDEX IF NOT EXISTS captain_log_recent ON captain_log(captain, id);
                 CREATE INDEX IF NOT EXISTS captain_log_delivery ON captain_log(captain) WHERE event = \'DELIVERY\';
+                CREATE TABLE IF NOT EXISTS player_requests (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    requester TEXT NOT NULL UNIQUE REFERENCES captains(id),
+                    hauler TEXT REFERENCES captains(id),
+                    destination INTEGER NOT NULL,
+                    item TEXT NOT NULL,
+                    units INTEGER NOT NULL CHECK (units > 0),
+                    payout INTEGER NOT NULL CHECK (payout > 0)
+                );
                 CREATE TABLE IF NOT EXISTS freight (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     captain TEXT NOT NULL UNIQUE REFERENCES captains(id),
@@ -243,6 +253,7 @@ final class Exchange
                 'SELECT item, units FROM cargo WHERE captain = ?', [$id]
             )->fetchAll(PDO::FETCH_KEY_PAIR);
             $captain['freight'] = $this->activeFreight($id);
+            $captain['requested_holds'] = $this->requestedHolds($id);
             return $captain;
         });
     }
@@ -284,6 +295,106 @@ final class Exchange
         return ['Credits' => $credits, 'Completed deliveries' => $deliveries];
     }
 
+    private function requestedHolds(string $id): int
+    {
+        return (int) $this->query('SELECT units FROM player_requests WHERE requester = ?', [$id])->fetchColumn();
+    }
+
+    public function playerRequests(string $id): array
+    {
+        return $this->query('SELECT p.*, CASE
+                WHEN p.requester = ? THEN \'Your request\'
+                WHEN p.hauler = ? THEN \'Your claim\'
+                ELSE \'Open\' END AS relationship
+            FROM player_requests p
+            WHERE p.requester = ? OR p.hauler = ? OR p.hauler IS NULL
+            ORDER BY CASE WHEN p.requester = ? OR p.hauler = ? THEN 0 ELSE 1 END, p.id',
+            [$id, $id, $id, $id, $id, $id])->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    public function postRequest(string $id, int $sector, string $item, int $units, int $payout): string
+    {
+        return $this->write(function () use ($id, $sector, $item, $units, $payout): string {
+            $captain = $this->captain($id);
+            if ($captain['sector'] !== $sector) {
+                return 'Your ship has left the posting port. Enter a new request.';
+            }
+            if ($this->requestedHolds($id) > 0) {
+                return 'You already have an open or claimed request.';
+            }
+            $used = (int) $this->query('SELECT COALESCE(SUM(units), 0) FROM cargo WHERE captain = ?', [$id])->fetchColumn();
+            if ($units > $captain['capacity'] - $used - ($this->activeFreight($id)['holds'] ?? 0)) {
+                return 'There is insufficient cargo space to reserve for this request.';
+            }
+            if ($payout > $captain['credits']) {
+                return 'You have insufficient credits to fund this request.';
+            }
+
+            $this->query('INSERT INTO player_requests (requester, destination, item, units, payout)
+                VALUES (?, ?, ?, ?, ?)', [$id, $sector, $item, $units, $payout]);
+            $number = $this->db->lastInsertId();
+            $this->query('UPDATE captains SET credits = credits - ? WHERE id = ?', [$payout, $id]);
+            $this->logActivity($id, 'REQUEST', $sector, "Funded request #$number", -$payout);
+            return "Request #$number posted. $payout credits held and $units cargo holds reserved.";
+        });
+    }
+
+    public function manageRequest(string $id, int $number, string $action): string
+    {
+        return $this->write(function () use ($id, $number, $action): string {
+            $request = $this->query('SELECT * FROM player_requests WHERE id = ?', [$number])->fetch(PDO::FETCH_ASSOC);
+            if ($request === false) {
+                return 'That request is no longer available.';
+            }
+            if ($action === 'claim') {
+                if ($request['requester'] === $id || $request['hauler'] !== null) {
+                    return 'That request is unavailable to claim.';
+                }
+                $this->query('UPDATE player_requests SET hauler = ? WHERE id = ?', [$id, $number]);
+                return "Claimed request #$number.";
+            }
+            if ($action === 'cancel') {
+                if ($request['requester'] !== $id || $request['hauler'] !== null) {
+                    return 'Only the requester can cancel an unclaimed request.';
+                }
+                $this->query('DELETE FROM player_requests WHERE id = ?', [$number]);
+                $this->query('UPDATE captains SET credits = credits + ? WHERE id = ?', [$request['payout'], $id]);
+                $this->logActivity($id, 'REQUEST', $request['destination'], "Canceled request #$number", $request['payout']);
+                return "Request #$number canceled. Payout refunded and holds released.";
+            }
+            if ($request['hauler'] !== $id) {
+                return 'You do not hold this claim.';
+            }
+            if ($action === 'release') {
+                $this->query('UPDATE player_requests SET hauler = NULL WHERE id = ?', [$number]);
+                return "Released claim on request #$number.";
+            }
+
+            $sector = $this->captain($id)['sector'];
+            if ($sector !== $request['destination']) {
+                return 'Deliver this request at its destination port.';
+            }
+            $item = $request['item'];
+            $units = $request['units'];
+            $available = (int) $this->query(
+                'SELECT units FROM cargo WHERE captain = ? AND item = ?', [$id, $item]
+            )->fetchColumn();
+            if ($available < $units) {
+                return 'You must carry the full requested quantity to deliver.';
+            }
+
+            $this->query('UPDATE cargo SET units = units - ? WHERE captain = ? AND item = ?', [$units, $id, $item]);
+            $this->query('INSERT INTO cargo VALUES (?, ?, ?)
+                ON CONFLICT(captain, item) DO UPDATE SET units = cargo.units + excluded.units',
+                [$request['requester'], $item, $units]);
+            $this->query('UPDATE captains SET credits = credits + ? WHERE id = ?', [$request['payout'], $id]);
+            $this->query('DELETE FROM player_requests WHERE id = ?', [$number]);
+            $this->logActivity($id, 'DELIVERY', $sector, "Delivered request #$number", $request['payout']);
+            $this->logActivity($request['requester'], 'REQUEST', $sector, "Received cargo for request #$number", 0);
+            return "Request #$number delivered. You received {$request['payout']} credits.";
+        });
+    }
+
     private function activeFreight(string $id): ?array
     {
         $row = $this->query('SELECT * FROM freight WHERE captain = ?', [$id])->fetch(PDO::FETCH_ASSOC);
@@ -302,7 +413,7 @@ final class Exchange
                 return 'You already have an active freight contract.';
             }
             $used = (int) $this->query('SELECT COALESCE(SUM(units), 0) FROM cargo WHERE captain = ?', [$id])->fetchColumn();
-            if ($holds > $captain['capacity'] - $used) {
+            if ($holds > $captain['capacity'] - $used - $this->requestedHolds($id)) {
                 return 'There is insufficient free cargo space for this contract.';
             }
 
@@ -425,7 +536,7 @@ final class Exchange
             if ($direction === 'buy') {
                 $cost = $ask * $quantity;
                 $reserved = $this->activeFreight($id)['holds'] ?? 0;
-                if ($quantity > $captain['capacity'] - array_sum($cargo) - $reserved) {
+                if ($quantity > $captain['capacity'] - array_sum($cargo) - $reserved - $this->requestedHolds($id)) {
                     return 'There is insufficient cargo space.';
                 }
                 if ($quantity > $stock) {
@@ -473,10 +584,13 @@ function report(Exchange $game, string $id): void
     printf(
         "Sector %d | %s | %d credits | %d flight turns\nCargo %d/%d | Routes %s\n",
         $sector, $port, $captain['credits'], $captain['turns'],
-        array_sum($captain['cargo']) + ($captain['freight']['holds'] ?? 0), $captain['capacity'], implode(', ', $routes)
+        array_sum($captain['cargo']) + ($captain['freight']['holds'] ?? 0) + $captain['requested_holds'], $captain['capacity'], implode(', ', $routes)
     );
     if ($captain['freight'] !== null) {
         printf("  Freight: %d reserved holds for sector %d\n", $captain['freight']['holds'], $captain['freight']['destination']);
+    }
+    if ($captain['requested_holds'] > 0) {
+        printf("  Player request: %d holds reserved\n", $captain['requested_holds']);
     }
     foreach (COMMODITIES as $item => $label) {
         printf("  %-22s %2d aboard\n", "$label ($item)", $captain['cargo'][$item] ?? 0);
@@ -612,6 +726,50 @@ function showRankings(array $rankings): void
         }
     }
     echo "Use name (N) followed by a public captain name to join the rankings.\n";
+}
+
+function commodityCode(string $name): string|false
+{
+    $name = preg_replace('/ +/', ' ', $name);
+    return isset(COMMODITIES[$name]) ? $name : array_search($name, array_map('strtolower', COMMODITIES), true);
+}
+
+function showRequestBoard(array $requests): void
+{
+    echo "Player requests\n";
+    if ($requests === []) {
+        echo "No player requests to show.\n";
+    }
+    foreach ($requests as $request) {
+        $destination = $request['destination'];
+        $status = $request['relationship'];
+        if ($status === 'Your request') {
+            $status .= $request['hauler'] === null ? ' (open)' : ' (claimed)';
+        }
+        printf("#%d | %d x %s | %s (%d) | %d credits | %s\n",
+            $request['id'], $request['units'], COMMODITIES[$request['item']], PORTS[$destination][0],
+            $destination, $request['payout'], $status
+        );
+    }
+}
+
+function confirmRequestPost(Exchange $game, string $id, string $name, int $units, int $payout): bool
+{
+    $item = commodityCode($name);
+    if ($item === false) {
+        echo "Unknown commodity. Use market (P) for commodity names and codes.\n";
+        return true;
+    }
+    $sector = $game->status($id)['sector'];
+    printf("Request %d x %s at %s (%d). Payout held: %d credits. Holds reserved: %d.\n",
+        $units, COMMODITIES[$item], PORTS[$sector][0], $sector, $payout, $units
+    );
+    $confirmed = confirmation('Post request?');
+    if ($confirmed === null) {
+        return false;
+    }
+    echo $confirmed ? $game->postRequest($id, $sector, $item, $units, $payout) : 'Request not posted.', "\n";
+    return true;
 }
 
 function showFreight(array $captain): void
@@ -787,8 +945,7 @@ try {
         } elseif (preg_match('/^route +([0-9]{1,3})$/D', $command, $matches)) {
             showRoute($game->status($id), (int) $matches[1]);
         } elseif (preg_match('/^(buy|sell) +([a-z]+(?: +[a-z]+)*) +([1-9][0-9]?)$/D', $command, $matches)) {
-            $name = preg_replace('/ +/', ' ', $matches[2]);
-            $item = isset(COMMODITIES[$name]) ? $name : array_search($name, array_map('strtolower', COMMODITIES), true);
+            $item = commodityCode($matches[2]);
             if ($item === false) {
                 echo "Unknown commodity. Enter market (P) to see commodity names and codes.\n";
             } elseif (!confirmTrade($game, $id, $matches[1], $item, (int) $matches[3])) {
@@ -805,6 +962,14 @@ try {
             } else {
                 echo $game->setPublicName($id, $name), "\n";
             }
+        } elseif ($command === 'board') {
+            showRequestBoard($game->playerRequests($id));
+        } elseif (preg_match('/^post +([a-z]+(?: +[a-z]+)*) +([1-9][0-9]?) +([1-9][0-9]{0,6})$/D', $command, $matches)) {
+            if (!confirmRequestPost($game, $id, $matches[1], (int) $matches[2], (int) $matches[3])) {
+                break;
+            }
+        } elseif (preg_match('/^(claim|handoff|release|cancel) +([1-9][0-9]{0,17})$/D', $command, $matches)) {
+            echo $game->manageRequest($id, (int) $matches[2], $matches[1]), "\n";
         } elseif ($command === 'freight') {
             showFreight($game->status($id));
         } elseif (preg_match('/^accept +([1-9][0-9]?)$/D', $command, $matches)) {
@@ -838,6 +1003,8 @@ try {
             echo "STATUS (S) | MAP (M) | MARKET (P) | JUMP (J) SECTOR\nROUTE (R) SECTOR\n";
             echo "BUY (B) ITEM QTY | SELL (E) ITEM QTY | SHIPYARD (Y) | UPGRADE (U)\n";
             echo "FREIGHT (F) | ACCEPT (A) OFFER | DELIVER (D) | ABANDON (X)\n";
+            echo "BOARD (O) | POST (W) ITEM QTY PAYOUT | CLAIM (C) REQUEST\n";
+            echo "HANDOFF (G) REQUEST | RELEASE (V) REQUEST | CANCEL (Z) REQUEST\n";
             echo "LOG (L) | RANKINGS (T) | NAME (N) PUBLIC NAME\n";
             echo "HELP (H) | QUIT (Q)\n";
             echo "Use a commodity name or code, e.g. B WATER ICE 2 or B ICE 2.\nFlight turns reset at midnight UTC.\n";

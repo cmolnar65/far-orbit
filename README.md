@@ -42,6 +42,12 @@ Enter `freight` (`F`) to view offers at your port or check your active delivery.
 
 Each captain can carry one contract across sessions. Reserved holds reduce the space available for market purchases. Use `abandon` (`X`) and confirm to release the holds and forfeit the payout. Offers are repeatable and have no deadlines. Longwake Depot (40), Plover Terminal (160), and Aster Observatory (320) offer longer jobs for upgraded ships.
 
+### Player requests
+
+Use `board` (`O`) to see open requests and your own requests or claims. At the port where you want delivery, enter a command such as `W OPTICAL GLASS 6 90`. After confirmation, the game holds 90 credits and reserves six cargo holds for your request. Each captain can post one outstanding request.
+
+A hauler uses `claim` (`C`) with the request number, acquires the commodity through the market, and takes the full quantity to the posted port. `handoff` (`G`) with the request number transfers the cargo directly into the requester's reserved holds, even if the requester is offline, and pays the hauler. The hauler can reopen the request with `release` (`V`). The requester can refund the payout and free the reserved holds with `cancel` (`Z`) while the request is unclaimed. These jobs share the delivery ranking with the built-in freight offers.
+
 ### Captain's log and rankings
 
 Use `log` (`L`) to see your last ten trades, freight deliveries, and cargo upgrades, including the port and the change in credits. Log times are UTC. New entries start with the first action after this update.
