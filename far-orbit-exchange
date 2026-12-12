@@ -4,7 +4,13 @@
 declare(strict_types=1);
 
 const DAILY_TURNS = 20;
-const CARGO_CAPACITY = 12;
+const STARTING_CAPACITY = 12;
+const SHIPYARD_SECTOR = 40;
+const CARGO_UPGRADES = [12 => [18, 120], 18 => [24, 240]];
+const SHORTCUTS = [
+    'j' => 'jump', 'b' => 'buy', 'e' => 'sell', 's' => 'status', 'm' => 'map',
+    'p' => 'market', 'y' => 'shipyard', 'u' => 'upgrade', 'h' => 'help', 'q' => 'quit',
+];
 const STARTING_STOCK = 24;
 const DAILY_STOCK_CHANGE = 4;
 const SPECIALTIES = [
@@ -69,6 +75,10 @@ final class Exchange
                     PRIMARY KEY (sector, item)
                 );
             ');
+            $columns = $this->db->query('PRAGMA table_info(captains)')->fetchAll(PDO::FETCH_ASSOC);
+            if (!in_array('capacity', array_column($columns, 'name'), true)) {
+                $this->db->exec('ALTER TABLE captains ADD COLUMN capacity INTEGER NOT NULL DEFAULT ' . STARTING_CAPACITY);
+            }
             $this->query('INSERT OR IGNORE INTO market_calendar VALUES (1, ?)', [gmdate('Y-m-d')]);
             foreach (PORTS as $sector => [, , $prices]) {
                 foreach ($prices as $item => $price) {
@@ -183,6 +193,27 @@ final class Exchange
         });
     }
 
+    public function upgradeCargo(string $id, int $expectedCapacity): string
+    {
+        return $this->write(function () use ($id, $expectedCapacity): string {
+            $captain = $this->captain($id);
+            if ($captain['sector'] !== SHIPYARD_SECTOR) {
+                return 'Cargo upgrades are available at Longwake Depot in sector 40.';
+            }
+            if ($captain['capacity'] !== $expectedCapacity) {
+                return 'Your cargo capacity changed. Enter upgrade for a new quote.';
+            }
+            [$capacity, $price] = CARGO_UPGRADES[$expectedCapacity];
+            if ($captain['credits'] < $price) {
+                return 'You have insufficient credits.';
+            }
+            $this->query('UPDATE captains SET capacity = ?, credits = credits - ? WHERE id = ?', [
+                $capacity, $price, $id,
+            ]);
+            return sprintf('Cargo capacity upgraded to %d units for %d credits.', $capacity, $price);
+        });
+    }
+
     // A numeric result is a quote that still requires confirmation.
     public function trade(
         string $id, int $sector, string $direction, string $item, int $quantity, ?int $confirmedTotal
@@ -200,7 +231,7 @@ final class Exchange
             )->fetchAll(PDO::FETCH_KEY_PAIR);
             if ($direction === 'buy') {
                 $cost = $ask * $quantity;
-                if ($quantity > CARGO_CAPACITY - array_sum($cargo)) {
+                if ($quantity > $captain['capacity'] - array_sum($cargo)) {
                     return 'There is insufficient cargo space.';
                 }
                 if ($quantity > $stock) {
@@ -246,10 +277,10 @@ function report(Exchange $game, string $id): void
     printf(
         "Sector %d | %s | %d credits | %d flight turns\nCargo %d/%d | Routes %s\n",
         $sector, $port, $captain['credits'], $captain['turns'],
-        array_sum($captain['cargo']), CARGO_CAPACITY, implode(', ', $routes)
+        array_sum($captain['cargo']), $captain['capacity'], implode(', ', $routes)
     );
     foreach (COMMODITIES as $item => $label) {
-        printf("  %-14s %2d aboard\n", $label, $captain['cargo'][$item] ?? 0);
+        printf("  %-22s %2d aboard\n", "$label ($item)", $captain['cargo'][$item] ?? 0);
     }
 }
 
@@ -260,9 +291,10 @@ function sectorMap(int $currentSector, bool $ansi): void
     $reachable = PORTS[$currentSector][1];
     foreach (PORTS as $sector => [$port, $routes]) {
         $marker = $sector === $currentSector ? '*' : (in_array($sector, $reachable, true) ? '+' : ' ');
-        $row = sprintf("%s %6d  %-19s  %-14s  %s", $marker, $sector, $port, SPECIALTIES[$sector][0], implode(', ', $routes));
+        $row = sprintf("%s %6d  %-19s  %-14s  %s", $marker, $sector, $port, $sector === SHIPYARD_SECTOR ? 'Shipyard' : SPECIALTIES[$sector][0], implode(', ', $routes));
         echo $ansi && $marker === '*' ? "\033[1;36m$row\033[0m\n" : "$row\n";
     }
+    echo "Shipyard: cargo upgrades at Longwake Depot, an import depot.\n";
 }
 
 function readCommand(): ?string
@@ -294,6 +326,45 @@ function readCommand(): ?string
     return null;
 }
 
+function confirmation(string $prompt): ?bool
+{
+    echo $prompt, ' [y/N] ';
+    fflush(STDOUT);
+    $answer = readCommand();
+    if ($answer === null || in_array(strtolower($answer), ['quit', 'q'], true)) {
+        return null;
+    }
+    return in_array(strtolower($answer), ['y', 'yes'], true);
+}
+
+function shipyard(Exchange $game, string $id, bool $purchase): bool
+{
+    $captain = $game->status($id);
+    if ($captain['sector'] !== SHIPYARD_SECTOR) {
+        echo "The shipyard is at Longwake Depot in sector 40.\n";
+        return true;
+    }
+    $capacity = $captain['capacity'];
+    printf("Cargo capacity: %d units. Balance: %d credits.\n", $capacity, $captain['credits']);
+    if (!isset(CARGO_UPGRADES[$capacity])) {
+        echo "Your ship already has maximum cargo capacity.\n";
+        return true;
+    }
+    [$nextCapacity, $price] = CARGO_UPGRADES[$capacity];
+    printf("Upgrade to %d cargo units. Total: %d credits.\n", $nextCapacity, $price);
+    if (!$purchase) {
+        echo "Enter upgrade (U) to buy this upgrade.\n";
+        return true;
+    }
+
+    $confirmed = confirmation('Confirm upgrade?');
+    if ($confirmed === null) {
+        return false;
+    }
+    echo $confirmed ? $game->upgradeCargo($id, $capacity) : 'Upgrade canceled.', "\n";
+    return true;
+}
+
 function confirmTrade(Exchange $game, string $id, string $direction, string $item, int $quantity): bool
 {
     $sector = $game->status($id)['sector'];
@@ -311,13 +382,11 @@ function confirmTrade(Exchange $game, string $id, string $direction, string $ite
         printf("%s %d units of %s at %d credits each. Total: %d credits.\n",
             ucfirst($direction), $quantity, COMMODITIES[$item], intdiv($result, $quantity), $result
         );
-        echo "Confirm trade? [y/N] ";
-        fflush(STDOUT);
-        $answer = readCommand();
-        if ($answer === null || strtolower($answer) === 'quit') {
+        $confirmed = confirmation('Confirm trade?');
+        if ($confirmed === null) {
             return false;
         }
-        if (!in_array(strtolower($answer), ['y', 'yes'], true)) {
+        if (!$confirmed) {
             echo "Trade canceled.\n";
             return true;
         }
@@ -349,14 +418,27 @@ try {
         echo "\nExchange> ";
         fflush(STDOUT);
         $line = readCommand();
-        if ($line === null || strtolower($line) === 'quit') {
+        if ($line === null) {
             break;
         }
-        $command = strtolower($line);
+        [$verb, $arguments] = array_pad(explode(' ', strtolower($line), 2), 2, '');
+        $verb = SHORTCUTS[$verb] ?? $verb;
+        $command = trim("$verb $arguments");
+        if ($command === 'quit') {
+            break;
+        }
         if (preg_match('/^jump +([0-9]{1,3})$/D', $command, $matches)) {
             echo $game->jump($id, (int) $matches[1]), "\n";
-        } elseif (preg_match('/^(buy|sell) +(ice|fiber|glass) +([1-9][0-9]?)$/D', $command, $matches)) {
-            if (!confirmTrade($game, $id, $matches[1], $matches[2], (int) $matches[3])) {
+        } elseif (preg_match('/^(buy|sell) +([a-z]+(?: +[a-z]+)*) +([1-9][0-9]?)$/D', $command, $matches)) {
+            $name = preg_replace('/ +/', ' ', $matches[2]);
+            $item = isset(COMMODITIES[$name]) ? $name : array_search($name, array_map('strtolower', COMMODITIES), true);
+            if ($item === false) {
+                echo "Unknown commodity. Enter market (P) to see commodity names and codes.\n";
+            } elseif (!confirmTrade($game, $id, $matches[1], $item, (int) $matches[3])) {
+                break;
+            }
+        } elseif ($command === 'shipyard' || $command === 'upgrade') {
+            if (!shipyard($game, $id, $command === 'upgrade')) {
                 break;
             }
         } elseif ($command === 'status') {
@@ -366,17 +448,19 @@ try {
         } elseif ($command === 'market') {
             $sector = $game->status($id)['sector'];
             $stock = $game->market($sector);
-            echo "Commodity       Stock  You pay  You receive\n";
+            echo "Commodity (code)         Stock  You pay  You receive\n";
             foreach (COMMODITIES as $item => $label) {
                 [$bid, $ask] = marketPrices($sector, $item, $stock[$item]);
-                printf("%-14s %6d %8d %12d\n", $label, $stock[$item], $ask, $bid);
+                printf("%-22s %6d %8d %12d\n", "$label ($item)", $stock[$item], $ask, $bid);
             }
         } elseif ($command !== '') {
             if ($command !== 'help') {
                 echo "Unknown command.\n";
             }
-            echo "status | map | market | jump SECTOR | buy ITEM QTY | sell ITEM QTY | quit\n";
-            echo "Items: ice, fiber, glass. Flight turns reset at midnight UTC.\n";
+            echo "STATUS (S) | MAP (M) | MARKET (P) | JUMP (J) SECTOR\n";
+            echo "BUY (B) ITEM QTY | SELL (E) ITEM QTY | SHIPYARD (Y) | UPGRADE (U)\n";
+            echo "HELP (H) | QUIT (Q)\n";
+            echo "Use a commodity name or code, e.g. B WATER ICE 2 or B ICE 2.\nFlight turns reset at midnight UTC.\n";
         }
     }
 

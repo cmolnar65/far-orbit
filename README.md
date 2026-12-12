@@ -26,7 +26,13 @@ Add and enable this card in **CM-FidoPacket → Door Settings**. The executable 
 
 Approved callers can open the door from the Node menu using Telnet or SSH. Enter `map` to see every sector with its specialty and jump connections. The map marks your current sector with `*` and reachable neighbors with `+`. Enter `market` to see prices, `jump 20` to fly from sector 10, and `quit` to return to Doors.
 
-Existing games keep their player records, cargo, and market inventory when upgraded. Daily market updates start from the date the upgraded door first opens the database.
+### Shipyard and shortcuts
+
+Longwake Depot in sector 40 has a shipyard. Enter `shipyard` (`Y`) to see your capacity and the next price or `upgrade` (`U`) to request a purchase. Captains start with 12 cargo units. Upgrading to 18 costs 120 credits, and upgrading from 18 to 24 costs 240 credits.
+
+Shortcuts are case-insensitive. Use `S` for status, `M` for map, `P` for market, `J` for jump, `B` for buy, `E` for sell, `Y` for shipyard, `U` for upgrade, `H` for help, and `Q` to quit.
+
+Existing games keep their player records, cargo, and market inventory when upgraded. Older saves start with 12 cargo units. Daily market updates start from the date the upgraded door first opens the database.
 
 ## Run on another BBS
 
