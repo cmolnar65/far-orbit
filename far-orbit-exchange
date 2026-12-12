@@ -9,6 +9,7 @@ const SHIPYARD_SECTOR = 40;
 const CARGO_UPGRADES = [12 => [18, 120], 18 => [24, 240]];
 const SHORTCUTS = [
     'j' => 'jump', 'b' => 'buy', 'e' => 'sell', 's' => 'status', 'm' => 'map',
+    'l' => 'log', 't' => 'rankings', 'n' => 'name',
     'f' => 'freight', 'a' => 'accept', 'd' => 'deliver', 'x' => 'abandon',
     'p' => 'market', 'r' => 'route', 'y' => 'shipyard', 'u' => 'upgrade', 'h' => 'help', 'q' => 'quit',
 ];
@@ -145,6 +146,21 @@ final class Exchange
                     units INTEGER NOT NULL CHECK (units >= 0),
                     PRIMARY KEY (captain, item)
                 );
+                CREATE TABLE IF NOT EXISTS captain_names (
+                    captain TEXT PRIMARY KEY REFERENCES captains(id),
+                    public_name TEXT NOT NULL COLLATE NOCASE UNIQUE
+                );
+                CREATE TABLE IF NOT EXISTS captain_log (
+                    id INTEGER PRIMARY KEY,
+                    captain TEXT NOT NULL REFERENCES captains(id),
+                    event TEXT NOT NULL,
+                    sector INTEGER NOT NULL,
+                    detail TEXT NOT NULL,
+                    credits INTEGER NOT NULL,
+                    occurred_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE INDEX IF NOT EXISTS captain_log_recent ON captain_log(captain, id);
+                CREATE INDEX IF NOT EXISTS captain_log_delivery ON captain_log(captain) WHERE event = \'DELIVERY\';
                 CREATE TABLE IF NOT EXISTS freight (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     captain TEXT NOT NULL UNIQUE REFERENCES captains(id),
@@ -231,6 +247,43 @@ final class Exchange
         });
     }
 
+    private function logActivity(string $id, string $event, int $sector, string $detail, int $credits): void
+    {
+        $this->query('INSERT INTO captain_log (captain, event, sector, detail, credits) VALUES (?, ?, ?, ?, ?)', [
+            $id, $event, $sector, $detail, $credits,
+        ]);
+    }
+
+    public function recentActivity(string $id): array
+    {
+        return $this->query('SELECT occurred_at, sector, detail, credits
+            FROM captain_log WHERE captain = ? ORDER BY id DESC LIMIT 10', [$id])->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    public function setPublicName(string $id, string $name): string
+    {
+        return $this->write(function () use ($id, $name): string {
+            if ($this->query('SELECT 1 FROM captain_names WHERE public_name = ? AND captain != ?', [$name, $id])->fetchColumn()) {
+                return 'That captain name is already taken.';
+            }
+            $this->query('INSERT INTO captain_names VALUES (?, ?)
+                ON CONFLICT(captain) DO UPDATE SET public_name = excluded.public_name', [$id, $name]);
+            return "Public captain name set to $name.";
+        });
+    }
+
+    public function rankings(): array
+    {
+        $credits = $this->db->query('SELECT n.public_name, c.credits AS score
+            FROM captain_names n JOIN captains c ON c.id = n.captain
+            ORDER BY score DESC, n.public_name LIMIT 10')->fetchAll(PDO::FETCH_ASSOC);
+        $deliveries = $this->db->query("SELECT n.public_name, COUNT(*) AS score
+            FROM captain_names n JOIN captain_log l ON l.captain = n.captain
+            WHERE l.event = 'DELIVERY' GROUP BY n.captain
+            ORDER BY score DESC, n.public_name LIMIT 10")->fetchAll(PDO::FETCH_ASSOC);
+        return ['Credits' => $credits, 'Completed deliveries' => $deliveries];
+    }
+
     private function activeFreight(string $id): ?array
     {
         $row = $this->query('SELECT * FROM freight WHERE captain = ?', [$id])->fetch(PDO::FETCH_ASSOC);
@@ -276,6 +329,7 @@ final class Exchange
                 return 'Contract abandoned. Cargo holds released.';
             }
             $this->query('UPDATE captains SET credits = credits + ? WHERE id = ?', [$contract['payout'], $id]);
+            $this->logActivity($id, 'DELIVERY', $contract['destination'], 'Delivered freight', $contract['payout']);
             return sprintf('Freight delivered. You received %d credits.', $contract['payout']);
         });
     }
@@ -348,6 +402,7 @@ final class Exchange
             $this->query('UPDATE captains SET capacity = ?, credits = credits - ? WHERE id = ?', [
                 $capacity, $price, $id,
             ]);
+            $this->logActivity($id, 'UPGRADE', SHIPYARD_SECTOR, "Expanded cargo to $capacity holds", -$price);
             return sprintf('Cargo capacity upgraded to %d units for %d credits.', $capacity, $price);
         });
     }
@@ -403,7 +458,9 @@ final class Exchange
                 [$id, $item, ($cargo[$item] ?? 0) + $units]
             );
             $verb = $direction === 'buy' ? 'Bought' : 'Sold';
-            return sprintf('%s %d units of %s for %d credits.', $verb, $quantity, COMMODITIES[$item], $total);
+            $detail = sprintf('%s %d units of %s', $verb, $quantity, COMMODITIES[$item]);
+            $this->logActivity($id, 'TRADE', $sector, $detail, $credits);
+            return sprintf('%s for %d credits.', $detail, $total);
         });
     }
 }
@@ -527,6 +584,34 @@ function confirmation(string $prompt): ?bool
         return null;
     }
     return in_array(strtolower($answer), ['y', 'yes'], true);
+}
+
+function showCaptainLog(array $entries): void
+{
+    echo "Captain's log (UTC)\n";
+    if ($entries === []) {
+        echo "No activity recorded yet.\n";
+    }
+    foreach ($entries as $entry) {
+        $sector = $entry['sector'];
+        printf("%s | %s (%d)\n  %s | %+d credits\n",
+            $entry['occurred_at'], PORTS[$sector][0], $sector, $entry['detail'], $entry['credits']
+        );
+    }
+}
+
+function showRankings(array $rankings): void
+{
+    foreach ($rankings as $title => $entries) {
+        echo "$title\n";
+        if ($entries === []) {
+            echo "  No ranked captains yet.\n";
+        }
+        foreach ($entries as $position => $entry) {
+            printf("  %2d. %-24s %d\n", $position + 1, $entry['public_name'], $entry['score']);
+        }
+    }
+    echo "Use name (N) followed by a public captain name to join the rankings.\n";
 }
 
 function showFreight(array $captain): void
@@ -690,9 +775,10 @@ try {
         if ($line === null) {
             break;
         }
-        [$verb, $arguments] = array_pad(explode(' ', strtolower($line), 2), 2, '');
+        [$verb, $arguments] = array_pad(explode(' ', $line, 2), 2, '');
+        $verb = strtolower($verb);
         $verb = SHORTCUTS[$verb] ?? $verb;
-        $command = trim("$verb $arguments");
+        $command = strtolower(trim("$verb $arguments"));
         if ($command === 'quit') {
             break;
         }
@@ -707,6 +793,17 @@ try {
                 echo "Unknown commodity. Enter market (P) to see commodity names and codes.\n";
             } elseif (!confirmTrade($game, $id, $matches[1], $item, (int) $matches[3])) {
                 break;
+            }
+        } elseif ($command === 'log') {
+            showCaptainLog($game->recentActivity($id));
+        } elseif ($command === 'rankings') {
+            showRankings($game->rankings());
+        } elseif ($verb === 'name') {
+            $name = trim($arguments);
+            if (!preg_match('/^[a-z0-9][a-z0-9 _-]{2,23}$/iD', $name)) {
+                echo "Use NAME followed by 3 to 24 letters, digits, spaces, hyphens or underscores.\n";
+            } else {
+                echo $game->setPublicName($id, $name), "\n";
             }
         } elseif ($command === 'freight') {
             showFreight($game->status($id));
@@ -741,6 +838,7 @@ try {
             echo "STATUS (S) | MAP (M) | MARKET (P) | JUMP (J) SECTOR\nROUTE (R) SECTOR\n";
             echo "BUY (B) ITEM QTY | SELL (E) ITEM QTY | SHIPYARD (Y) | UPGRADE (U)\n";
             echo "FREIGHT (F) | ACCEPT (A) OFFER | DELIVER (D) | ABANDON (X)\n";
+            echo "LOG (L) | RANKINGS (T) | NAME (N) PUBLIC NAME\n";
             echo "HELP (H) | QUIT (Q)\n";
             echo "Use a commodity name or code, e.g. B WATER ICE 2 or B ICE 2.\nFlight turns reset at midnight UTC.\n";
         }

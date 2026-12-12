@@ -42,6 +42,12 @@ Enter `freight` (`F`) to view offers at your port or check your active delivery.
 
 Each captain can carry one contract across sessions. Reserved holds reduce the space available for market purchases. Use `abandon` (`X`) and confirm to release the holds and forfeit the payout. Offers are repeatable and have no deadlines. Longwake Depot (40), Plover Terminal (160), and Aster Observatory (320) offer longer jobs for upgraded ships.
 
+### Captain's log and rankings
+
+Use `log` (`L`) to see your last ten trades, freight deliveries, and cargo upgrades, including the port and the change in credits. Log times are UTC. New entries start with the first action after this update.
+
+Use `rankings` (`T`) for separate top-ten lists by current credits and completed deliveries. To appear on the board, choose a public name with a command such as `N Captain Vega`. Names are unique regardless of case, and the board displays the chosen name. Existing credits carry forward. Only new deliveries count toward the delivery ranking.
+
 Existing games keep their player records, cargo, and market inventory when upgraded. Older saves start with 12 cargo units. Daily market updates start from the date the upgraded door first opens the database.
 
 ## Run on another BBS
