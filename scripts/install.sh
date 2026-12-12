@@ -32,19 +32,27 @@ if ! /usr/bin/php -r 'exit(PHP_VERSION_ID >= 80100 && extension_loaded("pdo_sqli
     printf '%s\n' 'Install PHP 8.1 or newer with PDO SQLite at /usr/bin/php first.' >&2
     exit 1
 fi
-/usr/bin/php -l -- "$source_file"
+/usr/bin/php -l -f "$source_file" < /dev/null
 
 door_dir=/opt/cm-fido/doors/far-orbit-exchange
 state_dir=/var/lib/cm-fido-doors
 
-sudo install -d -o root -g root -m 0755 -- "$door_dir"
-sudo install -d -o www-data -g www-data -m 0750 -- "$state_dir"
+as_root() {
+    if [ "$(id -u)" -eq 0 ]; then
+        "$@"
+    else
+        sudo "$@"
+    fi
+}
 
-staged_file=$(sudo mktemp -- "$door_dir/.far-orbit-exchange.XXXXXXXX")
-trap 'sudo rm -f -- "$staged_file"' EXIT
+as_root install -d -o root -g root -m 0755 -- "$door_dir"
+as_root install -d -o www-data -g www-data -m 0750 -- "$state_dir"
+
+staged_file=$(as_root mktemp -- "$door_dir/.far-orbit-exchange.XXXXXXXX")
+trap 'as_root rm -f -- "$staged_file"' EXIT
 trap 'exit 1' HUP INT TERM
-sudo install -o root -g root -m 0755 -- "$source_file" "$staged_file"
-sudo mv -fT -- "$staged_file" "$door_dir/far-orbit-exchange"
+as_root install -o root -g root -m 0755 -- "$source_file" "$staged_file"
+as_root mv -fT -- "$staged_file" "$door_dir/far-orbit-exchange"
 trap - EXIT HUP INT TERM
 
 printf 'Installed %s\n' "$door_dir/far-orbit-exchange"
