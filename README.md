@@ -52,6 +52,8 @@ Claims expire after 72 hours. An expired claim reopens the request with the payo
 
 Use `dispatch` (`I`) for your posted request and claims, the shortest travel cost from your sector, goods still needed for each claim, and the expiry time. Delivery and payout notices appear on the next call. The captain's log retains the activity afterward.
 
+The requester and current hauler can exchange private notes. Use `MESSAGE 12 Cargo acquired.` to send a note and `MESSAGES 12` to read the conversation and clear its unread count. Notes use up to 52 printable ASCII characters. Login shows the total unread count, and dispatch shows the count for each request. The conversation ends on handoff, release, or expiry. A new claim starts with an empty conversation.
+
 ### Captain's log and rankings
 
 Use `log` (`L`) to see your last ten trades, freight deliveries, and cargo upgrades, including the port and the change in credits. Log times are UTC. New entries start with the first action after this update.

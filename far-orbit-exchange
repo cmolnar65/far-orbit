@@ -178,6 +178,16 @@ final class Exchange
                     units INTEGER NOT NULL CHECK (units > 0),
                     payout INTEGER NOT NULL CHECK (payout > 0)
                 );
+                CREATE TABLE IF NOT EXISTS freight_messages (
+                    id INTEGER PRIMARY KEY,
+                    request INTEGER NOT NULL REFERENCES player_requests(id) ON DELETE CASCADE,
+                    sender TEXT NOT NULL REFERENCES captains(id),
+                    recipient TEXT NOT NULL REFERENCES captains(id),
+                    body TEXT NOT NULL,
+                    sent_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    unread INTEGER NOT NULL DEFAULT 1
+                );
+                CREATE INDEX IF NOT EXISTS freight_messages_request ON freight_messages(request, id);
                 CREATE TABLE IF NOT EXISTS freight (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     captain TEXT NOT NULL UNIQUE REFERENCES captains(id),
@@ -316,8 +326,43 @@ final class Exchange
 
     private function expireClaims(int $now): void
     {
+        $this->query('DELETE FROM freight_messages WHERE request IN
+            (SELECT id FROM player_requests WHERE claim_expires <= ?)', [$now]);
         $this->query('UPDATE player_requests SET hauler = NULL, claim_expires = NULL
             WHERE claim_expires <= ?', [$now]);
+    }
+
+    public function unreadFreightMessages(string $id): int
+    {
+        return (int) $this->query('SELECT COUNT(*) FROM freight_messages m
+            JOIN player_requests p ON p.id = m.request
+            WHERE m.recipient = ? AND m.unread = 1 AND p.claim_expires > ?', [$id, time()])->fetchColumn();
+    }
+
+    public function freightConversation(string $id, int $number, ?string $body): array|string
+    {
+        return $this->write(function () use ($id, $number, $body): array|string {
+            $this->expireClaims(time());
+            $request = $this->query('SELECT requester, hauler FROM player_requests WHERE id = ?
+                AND hauler IS NOT NULL AND (requester = ? OR hauler = ?)', [$number, $id, $id])->fetch(PDO::FETCH_ASSOC);
+            if ($request === false) {
+                return 'No active freight conversation is available for that request.';
+            }
+            if ($body !== null) {
+                if (!preg_match('/^[ -~]{1,52}$/D', $body)) {
+                    return 'Use 1 to 52 printable ASCII characters for the message.';
+                }
+                $recipient = $request['requester'] === $id ? $request['hauler'] : $request['requester'];
+                $this->query('INSERT INTO freight_messages (request, sender, recipient, body)
+                    VALUES (?, ?, ?, ?)', [$number, $id, $recipient, $body]);
+                return "Message sent for request #$number.";
+            }
+
+            $messages = $this->query('SELECT sender, body, sent_at FROM freight_messages
+                WHERE request = ? ORDER BY id', [$number])->fetchAll(PDO::FETCH_ASSOC);
+            $this->query('UPDATE freight_messages SET unread = 0 WHERE request = ? AND recipient = ?', [$number, $id]);
+            return $messages;
+        });
     }
 
     public function deliveryNotices(string $id): array
@@ -336,14 +381,15 @@ final class Exchange
     {
         return $this->write(function () use ($id): array {
             $this->expireClaims(time());
-            return $this->query('SELECT p.*, CASE
+            return $this->query('SELECT p.*, (SELECT COUNT(*) FROM freight_messages m
+                WHERE m.request = p.id AND m.recipient = ? AND m.unread = 1) AS unread_messages, CASE
                 WHEN p.requester = ? THEN \'Your request\'
                 WHEN p.hauler = ? THEN \'Your claim\'
                 ELSE \'Open\' END AS relationship
             FROM player_requests p
             WHERE p.requester = ? OR p.hauler = ? OR p.hauler IS NULL
             ORDER BY CASE WHEN p.requester = ? OR p.hauler = ? THEN 0 ELSE 1 END, p.id',
-            [$id, $id, $id, $id, $id, $id])->fetchAll(PDO::FETCH_ASSOC);
+            [$id, $id, $id, $id, $id, $id, $id])->fetchAll(PDO::FETCH_ASSOC);
         });
     }
 
@@ -403,6 +449,7 @@ final class Exchange
                 return 'You do not hold this claim.';
             }
             if ($action === 'release') {
+                $this->query('DELETE FROM freight_messages WHERE request = ?', [$number]);
                 $this->query('UPDATE player_requests SET hauler = NULL, claim_expires = NULL WHERE id = ?', [$number]);
                 return "Released claim on request #$number.";
             }
@@ -792,6 +839,9 @@ function showDispatch(array $captain, array $requests): void
             $request['id'], $request['relationship'], $request['units'], COMMODITIES[$item],
             PORTS[$destination][0], $destination, $request['payout'], $turns
         );
+        if ($request['unread_messages'] > 0) {
+            printf("  Unread messages: %d. Use MESSAGES %d.\n", $request['unread_messages'], $request['id']);
+        }
         if ($request['relationship'] === 'Your claim') {
             printf("  Cargo still needed: %d units.\n",
                 max(0, $request['units'] - ($captain['cargo'][$item] ?? 0))
@@ -1011,6 +1061,11 @@ try {
         }
     }
 
+    $unread = $game->unreadFreightMessages($id);
+    if ($unread > 0) {
+        printf("Unread freight messages: %d. Use dispatch (I) to find them.\n", $unread);
+    }
+
     while (true) {
         echo $ansi ? "\n\033[1;36mExchange>\033[0m " : "\nExchange> ";
         fflush(STDOUT);
@@ -1047,6 +1102,20 @@ try {
             } else {
                 echo $game->setPublicName($id, $name), "\n";
             }
+        } elseif (preg_match('/^messages +([1-9][0-9]{0,17})$/D', $command, $matches)) {
+            $messages = $game->freightConversation($id, (int) $matches[1], null);
+            if (is_string($messages)) {
+                echo $messages, "\n";
+            } elseif ($messages === []) {
+                echo "No messages in this conversation.\n";
+            } else {
+                foreach ($messages as $message) {
+                    printf("%s UTC | %s\n  %s\n", $message['sent_at'],
+                        $message['sender'] === $id ? 'You' : 'Other captain', $message['body']);
+                }
+            }
+        } elseif ($verb === 'message' && preg_match('/^ *([1-9][0-9]{0,17}) +(.+)$/D', $arguments, $matches)) {
+            echo $game->freightConversation($id, (int) $matches[1], $matches[2]), "\n";
         } elseif ($command === 'dispatch') {
             showDispatch($game->status($id), $game->playerRequests($id));
         } elseif ($command === 'board') {
@@ -1092,6 +1161,7 @@ try {
             echo "FREIGHT (F) | ACCEPT (A) OFFER | DELIVER (D) | ABANDON (X)\n";
             echo "DISPATCH (I) | BOARD (O) | POST (W) ITEM QTY PAYOUT | CLAIM (C) REQUEST\n";
             echo "HANDOFF (G) REQUEST | RELEASE (V) REQUEST | CANCEL (Z) REQUEST\n";
+            echo "MESSAGES REQUEST | MESSAGE REQUEST TEXT\n";
             echo "LOG (L) | RANKINGS (T) | NAME (N) PUBLIC NAME\n";
             echo "HELP (H) | QUIT (Q)\n";
             echo "Use a commodity name or code, e.g. B WATER ICE 2 or B ICE 2.\nFlight turns reset at midnight UTC.\n";
