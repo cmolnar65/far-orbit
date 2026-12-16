@@ -227,6 +227,10 @@ final class Exchange
                     time() + CLAIM_SECONDS,
                 ]);
             }
+            if (!in_array('bonus', array_column($requestColumns, 'name'), true)) {
+                $this->db->exec('ALTER TABLE player_requests ADD COLUMN bonus INTEGER NOT NULL DEFAULT 0');
+                $this->db->exec('ALTER TABLE player_requests ADD COLUMN bonus_hours INTEGER NOT NULL DEFAULT 0');
+            }
             $this->query('INSERT OR IGNORE INTO market_calendar VALUES (1, ?)', [gmdate('Y-m-d')]);
             foreach (PORTS as $sector => [, , $prices]) {
                 foreach ($prices as $item => $price) {
@@ -403,9 +407,10 @@ final class Exchange
         });
     }
 
-    public function postRequest(string $id, int $sector, string $item, int $units, int $payout, bool $competitive): string
+    public function postRequest(string $id, int $sector, string $item, int $units, int $payout, bool $competitive, int $bonus, int $bonusHours): string
     {
-        return $this->write(function () use ($id, $sector, $item, $units, $payout, $competitive): string {
+        return $this->write(function () use ($id, $sector, $item, $units, $payout, $competitive, $bonus, $bonusHours): string {
+            $escrow = $payout + $bonus;
             $captain = $this->captain($id);
             if ($captain['sector'] !== $sector) {
                 return 'Your ship has left the posting port. Enter a new request.';
@@ -417,16 +422,16 @@ final class Exchange
             if ($units > $captain['capacity'] - $used - ($this->activeFreight($id)['holds'] ?? 0)) {
                 return 'There is insufficient cargo space to reserve for this request.';
             }
-            if ($payout > $captain['credits']) {
+            if ($escrow > $captain['credits']) {
                 return 'You have insufficient credits to fund this request.';
             }
 
-            $this->query('INSERT INTO player_requests (requester, destination, item, units, payout, competitive)
-                VALUES (?, ?, ?, ?, ?, ?)', [$id, $sector, $item, $units, $payout, (int) $competitive]);
+            $this->query('INSERT INTO player_requests (requester, destination, item, units, payout, competitive, bonus, bonus_hours)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [$id, $sector, $item, $units, $payout, (int) $competitive, $bonus, $bonusHours]);
             $number = $this->db->lastInsertId();
-            $this->query('UPDATE captains SET credits = credits - ? WHERE id = ?', [$payout, $id]);
-            $this->logActivity($id, 'REQUEST', $sector, "Funded request #$number", -$payout);
-            return "Request #$number posted. $payout credits held and $units cargo holds reserved.";
+            $this->query('UPDATE captains SET credits = credits - ? WHERE id = ?', [$escrow, $id]);
+            $this->logActivity($id, 'REQUEST', $sector, "Funded request #$number", -$escrow);
+            return "Request #$number posted. $escrow credits held and $units cargo holds reserved.";
         });
     }
 
@@ -504,9 +509,10 @@ final class Exchange
                 if ($request['requester'] !== $id || $request['hauler'] !== null) {
                     return 'Only the requester can cancel an unclaimed request.';
                 }
+                $refund = $request['payout'] + $request['bonus'];
                 $this->query('DELETE FROM player_requests WHERE id = ?', [$number]);
-                $this->query('UPDATE captains SET credits = credits + ? WHERE id = ?', [$request['payout'], $id]);
-                $this->logActivity($id, 'REQUEST', $request['destination'], "Canceled request #$number", $request['payout']);
+                $this->query('UPDATE captains SET credits = credits + ? WHERE id = ?', [$refund, $id]);
+                $this->logActivity($id, 'REQUEST', $request['destination'], "Canceled request #$number", $refund);
                 return "Request #$number canceled. Payout refunded and holds released.";
             }
             if ($request['hauler'] !== $id) {
@@ -535,16 +541,24 @@ final class Exchange
             $this->query('INSERT INTO cargo VALUES (?, ?, ?)
                 ON CONFLICT(captain, item) DO UPDATE SET units = cargo.units + excluded.units',
                 [$request['requester'], $item, $units]);
-            $this->query('UPDATE captains SET credits = credits + ? WHERE id = ?', [$request['payout'], $id]);
+            $bonus = $request['bonus'] > 0 && $now < bonusDeadline($request) ? $request['bonus'] : 0;
+            $payout = $request['payout'] + $bonus;
+            $refund = $request['bonus'] - $bonus;
+            $this->query('UPDATE captains SET credits = credits + ? WHERE id = ?', [$payout, $id]);
             $this->query('DELETE FROM player_requests WHERE id = ?', [$number]);
-            $this->logActivity($id, 'DELIVERY', $sector, "Delivered request #$number", $request['payout']);
-            $this->logActivity($request['requester'], 'REQUEST', $sector, "Received cargo for request #$number", 0);
+            $this->logActivity($id, 'DELIVERY', $sector, "Delivered request #$number", $payout);
+            if ($refund > 0) {
+                $this->query('UPDATE captains SET credits = credits + ? WHERE id = ?', [$refund, $request['requester']]);
+            }
+            $this->logActivity($request['requester'], 'REQUEST', $sector, "Received cargo for request #$number", $refund);
+            $bonusNote = $bonus > 0 ? " Includes $bonus bonus credits." : '';
+            $refundNote = $refund > 0 ? " Unused bonus refunded: $refund credits." : '';
             $this->query('INSERT INTO dispatch_notices (captain, message) VALUES (?, ?), (?, ?)', [
                 $request['requester'], "Request #$number arrived: $units x " . COMMODITIES[$item] .
-                    ". Payout released: {$request['payout']} credits.",
-                $id, "Request #$number completed. Payout received: {$request['payout']} credits.",
+                    ". Payout released: $payout credits." . $refundNote,
+                $id, "Request #$number completed. Payout received: $payout credits." . $bonusNote,
             ]);
-            return "Request #$number delivered. You received {$request['payout']} credits.";
+            return "Request #$number delivered. You received $payout credits." . $bonusNote;
         });
     }
 
@@ -887,6 +901,26 @@ function commodityCode(string $name): string|false
     return isset(COMMODITIES[$name]) ? $name : array_search($name, array_map('strtolower', COMMODITIES), true);
 }
 
+function bonusDeadline(array $request): int
+{
+    return $request['claim_expires'] - CLAIM_SECONDS + $request['bonus_hours'] * 3600;
+}
+
+function showBonus(array $request): void
+{
+    if ($request['bonus'] === 0) {
+        return;
+    }
+    if ($request['claim_expires'] === null) {
+        printf("  Bonus: %d credits for delivery within %d hours of assignment.\n",
+            $request['bonus'], $request['bonus_hours']);
+        return;
+    }
+    $deadline = bonusDeadline($request);
+    printf("  Bonus: %d credits. Deadline %s UTC%s.\n", $request['bonus'],
+        gmdate('Y-m-d H:i:s', $deadline), time() >= $deadline ? ' (passed)' : '');
+}
+
 function showDispatch(array $captain, array $requests): void
 {
     echo "Personal dispatch\n";
@@ -911,6 +945,7 @@ function showDispatch(array $captain, array $requests): void
                 max(0, $request['units'] - ($captain['cargo'][$item] ?? 0))
             );
         }
+        showBonus($request);
         if ($request['claim_expires'] === null) {
             echo "  Open for claim.\n";
         } else {
@@ -942,10 +977,11 @@ function showRequestBoard(array $requests): void
             $request['id'], $request['units'], COMMODITIES[$request['item']], PORTS[$destination][0],
             $destination, $request['payout'], $status . ($request['competitive'] ? ' | Bidding' : '')
         );
+        showBonus($request);
     }
 }
 
-function confirmRequestPost(Exchange $game, string $id, string $name, int $units, int $payout, bool $competitive): bool
+function confirmRequestPost(Exchange $game, string $id, string $name, int $units, int $payout, bool $competitive, int $bonus, int $bonusHours): bool
 {
     $item = commodityCode($name);
     if ($item === false) {
@@ -956,11 +992,15 @@ function confirmRequestPost(Exchange $game, string $id, string $name, int $units
     printf("Request %d x %s at %s (%d). Payout held: %d credits. Holds reserved: %d.\n",
         $units, COMMODITIES[$item], PORTS[$sector][0], $sector, $payout, $units
     );
+    if ($bonus > 0) {
+        printf("Bonus: %d credits within %d hours of assignment. Total escrow: %d credits.\n",
+            $bonus, $bonusHours, $payout + $bonus);
+    }
     $confirmed = confirmation('Post request?');
     if ($confirmed === null) {
         return false;
     }
-    echo $confirmed ? $game->postRequest($id, $sector, $item, $units, $payout, $competitive) : 'Request not posted.', "\n";
+    echo $confirmed ? $game->postRequest($id, $sector, $item, $units, $payout, $competitive, $bonus, $bonusHours) : 'Request not posted.', "\n";
     return true;
 }
 
@@ -1197,8 +1237,8 @@ try {
             $number = (int) $matches[2];
             $value = (int) $matches[3];
             echo $matches[1] === 'bid' ? $game->placeBid($id, $number, $value) : $game->awardBid($id, $number, $value), "\n";
-        } elseif (preg_match('/^post +([a-z]+(?: +[a-z]+)*) +([1-9][0-9]?) +([1-9][0-9]{0,6})(?: +(bids))?$/D', $command, $matches)) {
-            if (!confirmRequestPost($game, $id, $matches[1], (int) $matches[2], (int) $matches[3], isset($matches[4]))) {
+        } elseif (preg_match('/^post +([a-z]+(?: +[a-z]+)*) +([1-9][0-9]?) +([1-9][0-9]{0,6})(?: +(bids))?(?: +bonus +([1-9][0-9]{0,6}) +([1-9]|[1-6][0-9]|7[01]))?$/D', $command, $matches)) {
+            if (!confirmRequestPost($game, $id, $matches[1], (int) $matches[2], (int) $matches[3], ($matches[4] ?? '') === 'bids', (int) ($matches[5] ?? 0), (int) ($matches[6] ?? 0))) {
                 break;
             }
         } elseif (preg_match('/^(claim|handoff|release|cancel) +([1-9][0-9]{0,17})$/D', $command, $matches)) {
@@ -1238,7 +1278,7 @@ try {
             echo "FREIGHT (F) | ACCEPT (A) OFFER | DELIVER (D) | ABANDON (X)\n";
             echo "DISPATCH (I) | BOARD (O) | POST (W) ITEM QTY PAYOUT | CLAIM (C) REQUEST\n";
             echo "HANDOFF (G) REQUEST | RELEASE (V) REQUEST | CANCEL (Z) REQUEST\n";
-            echo "POST ITEM QTY MAX BIDS | BID REQUEST PRICE | BIDS REQUEST | AWARD REQUEST BID\n";
+            echo "POST ITEM QTY PAYOUT [BIDS] [BONUS CREDITS HOURS]\nBID REQUEST PRICE | BIDS REQUEST | AWARD REQUEST BID\n";
             echo "MESSAGES REQUEST | MESSAGE REQUEST TEXT\n";
             echo "LOG (L) | RANKINGS (T) | NAME (N) PUBLIC NAME\n";
             echo "HELP (H) | QUIT (Q)\n";

@@ -56,6 +56,8 @@ The requester and current hauler can exchange private notes. Use `MESSAGE 12 Car
 
 To invite competing bids, add `BIDS` to a post, for example `POST ICE 2 50 BIDS`. The game holds the maximum payout. Named captains can submit one bid per round with `BID 12 35`. The requester uses `BIDS 12` to compare prices and delivery records, then `AWARD 12 4` to accept bid number 4. Awarding immediately refunds the difference and starts the 72-hour claim and private conversation. A released or expired award reopens bidding at the amount still held, with a fresh set of bids. Posts without `BIDS` stay available for immediate claims.
 
+Add `BONUS CREDITS HOURS` to either kind of request. For example, `POST ICE 2 50 BIDS BONUS 15 6` holds 65 credits. The six-hour bonus window starts when a bid is awarded or a fixed-price job is claimed. Choose from 1 to 71 hours. The handoff must occur before the bonus deadline to earn the extra credits. A later handoff on an active claim pays the base amount and refunds the bonus. Canceling an unclaimed request refunds both amounts. Release or claim expiry keeps the bonus funded and restarts its window on the next assignment. The board shows the offered bonus, and dispatch shows its deadline alongside the claim deadline and travel cost.
+
 ### Captain's log and rankings
 
 Use `log` (`L`) to see your last ten trades, freight deliveries, and cargo upgrades, including the port and the change in credits. Log times are UTC. New entries start with the first action after this update.
