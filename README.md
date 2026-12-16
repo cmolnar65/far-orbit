@@ -54,6 +54,8 @@ Use `dispatch` (`I`) for your posted request and claims, the shortest travel cos
 
 The requester and current hauler can exchange private notes. Use `MESSAGE 12 Cargo acquired.` to send a note and `MESSAGES 12` to read the conversation and clear its unread count. Notes use up to 52 printable ASCII characters. Login shows the total unread count, and dispatch shows the count for each request. The conversation ends on handoff, release, or expiry. A new claim starts with an empty conversation.
 
+To invite competing bids, add `BIDS` to a post, for example `POST ICE 2 50 BIDS`. The game holds the maximum payout. Named captains can submit one bid per round with `BID 12 35`. The requester uses `BIDS 12` to compare prices and delivery records, then `AWARD 12 4` to accept bid number 4. Awarding immediately refunds the difference and starts the 72-hour claim and private conversation. A released or expired award reopens bidding at the amount still held, with a fresh set of bids. Posts without `BIDS` stay available for immediate claims.
+
 ### Captain's log and rankings
 
 Use `log` (`L`) to see your last ten trades, freight deliveries, and cargo upgrades, including the port and the change in credits. Log times are UTC. New entries start with the first action after this update.

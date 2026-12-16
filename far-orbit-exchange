@@ -178,6 +178,13 @@ final class Exchange
                     units INTEGER NOT NULL CHECK (units > 0),
                     payout INTEGER NOT NULL CHECK (payout > 0)
                 );
+                CREATE TABLE IF NOT EXISTS freight_bids (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    request INTEGER NOT NULL REFERENCES player_requests(id) ON DELETE CASCADE,
+                    bidder TEXT NOT NULL REFERENCES captains(id),
+                    amount INTEGER NOT NULL CHECK (amount > 0),
+                    UNIQUE (request, bidder)
+                );
                 CREATE TABLE IF NOT EXISTS freight_messages (
                     id INTEGER PRIMARY KEY,
                     request INTEGER NOT NULL REFERENCES player_requests(id) ON DELETE CASCADE,
@@ -211,6 +218,9 @@ final class Exchange
                 $this->db->exec('ALTER TABLE captains ADD COLUMN capacity INTEGER NOT NULL DEFAULT ' . STARTING_CAPACITY);
             }
             $requestColumns = $this->db->query('PRAGMA table_info(player_requests)')->fetchAll(PDO::FETCH_ASSOC);
+            if (!in_array('competitive', array_column($requestColumns, 'name'), true)) {
+                $this->db->exec('ALTER TABLE player_requests ADD COLUMN competitive INTEGER NOT NULL DEFAULT 0');
+            }
             if (!in_array('claim_expires', array_column($requestColumns, 'name'), true)) {
                 $this->db->exec('ALTER TABLE player_requests ADD COLUMN claim_expires INTEGER');
                 $this->query('UPDATE player_requests SET claim_expires = ? WHERE hauler IS NOT NULL', [
@@ -393,9 +403,9 @@ final class Exchange
         });
     }
 
-    public function postRequest(string $id, int $sector, string $item, int $units, int $payout): string
+    public function postRequest(string $id, int $sector, string $item, int $units, int $payout, bool $competitive): string
     {
-        return $this->write(function () use ($id, $sector, $item, $units, $payout): string {
+        return $this->write(function () use ($id, $sector, $item, $units, $payout, $competitive): string {
             $captain = $this->captain($id);
             if ($captain['sector'] !== $sector) {
                 return 'Your ship has left the posting port. Enter a new request.';
@@ -411,12 +421,66 @@ final class Exchange
                 return 'You have insufficient credits to fund this request.';
             }
 
-            $this->query('INSERT INTO player_requests (requester, destination, item, units, payout)
-                VALUES (?, ?, ?, ?, ?)', [$id, $sector, $item, $units, $payout]);
+            $this->query('INSERT INTO player_requests (requester, destination, item, units, payout, competitive)
+                VALUES (?, ?, ?, ?, ?, ?)', [$id, $sector, $item, $units, $payout, (int) $competitive]);
             $number = $this->db->lastInsertId();
             $this->query('UPDATE captains SET credits = credits - ? WHERE id = ?', [$payout, $id]);
             $this->logActivity($id, 'REQUEST', $sector, "Funded request #$number", -$payout);
             return "Request #$number posted. $payout credits held and $units cargo holds reserved.";
+        });
+    }
+
+    public function freightBids(string $id, int $number): array
+    {
+        return $this->query("SELECT b.id, b.amount, n.public_name,
+                (SELECT COUNT(*) FROM captain_log l WHERE l.captain = b.bidder AND l.event = 'DELIVERY') AS deliveries
+            FROM freight_bids b JOIN player_requests p ON p.id = b.request
+            JOIN captain_names n ON n.captain = b.bidder
+            WHERE p.id = ? AND p.requester = ? AND p.hauler IS NULL
+            ORDER BY b.amount, b.id", [$number, $id])->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    public function placeBid(string $id, int $number, int $amount): string
+    {
+        return $this->write(function () use ($id, $number, $amount): string {
+            $this->expireClaims(time());
+            $request = $this->query('SELECT * FROM player_requests WHERE id = ?
+                AND competitive = 1 AND hauler IS NULL AND requester != ?', [$number, $id])->fetch(PDO::FETCH_ASSOC);
+            if ($request === false) {
+                return 'That request is unavailable for bidding.';
+            }
+            if ($amount > $request['payout']) {
+                return 'Your bid exceeds the maximum payout.';
+            }
+            if (!$this->query('SELECT 1 FROM captain_names WHERE captain = ?', [$id])->fetchColumn()) {
+                return 'Set a public captain name with NAME before bidding.';
+            }
+            $bid = $this->query('INSERT OR IGNORE INTO freight_bids (request, bidder, amount) VALUES (?, ?, ?)',
+                [$number, $id, $amount]);
+            return $bid->rowCount() ? 'Bid submitted.' : 'You already bid on this request.';
+        });
+    }
+
+    public function awardBid(string $id, int $number, int $bidId): string
+    {
+        return $this->write(function () use ($id, $number, $bidId): string {
+            $bid = $this->query('SELECT b.bidder, b.amount, p.payout, p.destination
+                FROM freight_bids b JOIN player_requests p ON p.id = b.request
+                WHERE b.id = ? AND p.id = ? AND p.requester = ? AND p.hauler IS NULL',
+                [$bidId, $number, $id])->fetch(PDO::FETCH_ASSOC);
+            if ($bid === false) {
+                return 'That bid is unavailable to award.';
+            }
+            $refund = $bid['payout'] - $bid['amount'];
+            $this->query('UPDATE player_requests SET hauler = ?, payout = ?, claim_expires = ? WHERE id = ?',
+                [$bid['bidder'], $bid['amount'], time() + CLAIM_SECONDS, $number]);
+            $this->query('DELETE FROM freight_bids WHERE request = ?', [$number]);
+            $this->query('UPDATE captains SET credits = credits + ? WHERE id = ?', [$refund, $id]);
+            $this->logActivity($id, 'REQUEST', $bid['destination'], "Awarded bid for request #$number", $refund);
+            $this->query('INSERT INTO dispatch_notices (captain, message) VALUES (?, ?)', [
+                $bid['bidder'], "Your bid for request #$number was accepted. Deliver within 72 hours.",
+            ]);
+            return "Request #$number awarded for {$bid['amount']} credits. Refunded $refund credits.";
         });
     }
 
@@ -430,7 +494,7 @@ final class Exchange
                 return 'That request is no longer available.';
             }
             if ($action === 'claim') {
-                if ($request['requester'] === $id || $request['hauler'] !== null) {
+                if ($request['competitive'] || $request['requester'] === $id || $request['hauler'] !== null) {
                     return 'That request is unavailable to claim.';
                 }
                 $this->query('UPDATE player_requests SET hauler = ?, claim_expires = ? WHERE id = ?', [$id, $now + CLAIM_SECONDS, $number]);
@@ -876,12 +940,12 @@ function showRequestBoard(array $requests): void
         }
         printf("#%d | %d x %s | %s (%d) | %d credits | %s\n",
             $request['id'], $request['units'], COMMODITIES[$request['item']], PORTS[$destination][0],
-            $destination, $request['payout'], $status
+            $destination, $request['payout'], $status . ($request['competitive'] ? ' | Bidding' : '')
         );
     }
 }
 
-function confirmRequestPost(Exchange $game, string $id, string $name, int $units, int $payout): bool
+function confirmRequestPost(Exchange $game, string $id, string $name, int $units, int $payout, bool $competitive): bool
 {
     $item = commodityCode($name);
     if ($item === false) {
@@ -896,7 +960,7 @@ function confirmRequestPost(Exchange $game, string $id, string $name, int $units
     if ($confirmed === null) {
         return false;
     }
-    echo $confirmed ? $game->postRequest($id, $sector, $item, $units, $payout) : 'Request not posted.', "\n";
+    echo $confirmed ? $game->postRequest($id, $sector, $item, $units, $payout, $competitive) : 'Request not posted.', "\n";
     return true;
 }
 
@@ -1120,8 +1184,21 @@ try {
             showDispatch($game->status($id), $game->playerRequests($id));
         } elseif ($command === 'board') {
             showRequestBoard($game->playerRequests($id));
-        } elseif (preg_match('/^post +([a-z]+(?: +[a-z]+)*) +([1-9][0-9]?) +([1-9][0-9]{0,6})$/D', $command, $matches)) {
-            if (!confirmRequestPost($game, $id, $matches[1], (int) $matches[2], (int) $matches[3])) {
+        } elseif (preg_match('/^bids +([1-9][0-9]{0,17})$/D', $command, $matches)) {
+            $bids = $game->freightBids($id, (int) $matches[1]);
+            if ($bids === []) {
+                echo "No bids to show for your open request.\n";
+            }
+            foreach ($bids as $bid) {
+                printf("Bid #%d | %s | %d credits | %d completed deliveries\n",
+                    $bid['id'], $bid['public_name'], $bid['amount'], $bid['deliveries']);
+            }
+        } elseif (preg_match('/^(bid|award) +([1-9][0-9]{0,17}) +([1-9][0-9]{0,17})$/D', $command, $matches)) {
+            $number = (int) $matches[2];
+            $value = (int) $matches[3];
+            echo $matches[1] === 'bid' ? $game->placeBid($id, $number, $value) : $game->awardBid($id, $number, $value), "\n";
+        } elseif (preg_match('/^post +([a-z]+(?: +[a-z]+)*) +([1-9][0-9]?) +([1-9][0-9]{0,6})(?: +(bids))?$/D', $command, $matches)) {
+            if (!confirmRequestPost($game, $id, $matches[1], (int) $matches[2], (int) $matches[3], isset($matches[4]))) {
                 break;
             }
         } elseif (preg_match('/^(claim|handoff|release|cancel) +([1-9][0-9]{0,17})$/D', $command, $matches)) {
@@ -1161,6 +1238,7 @@ try {
             echo "FREIGHT (F) | ACCEPT (A) OFFER | DELIVER (D) | ABANDON (X)\n";
             echo "DISPATCH (I) | BOARD (O) | POST (W) ITEM QTY PAYOUT | CLAIM (C) REQUEST\n";
             echo "HANDOFF (G) REQUEST | RELEASE (V) REQUEST | CANCEL (Z) REQUEST\n";
+            echo "POST ITEM QTY MAX BIDS | BID REQUEST PRICE | BIDS REQUEST | AWARD REQUEST BID\n";
             echo "MESSAGES REQUEST | MESSAGE REQUEST TEXT\n";
             echo "LOG (L) | RANKINGS (T) | NAME (N) PUBLIC NAME\n";
             echo "HELP (H) | QUIT (Q)\n";
