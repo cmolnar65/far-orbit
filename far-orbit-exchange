@@ -8,6 +8,17 @@ const CLAIM_SECONDS = 72 * 60 * 60;
 const STARTING_CAPACITY = 12;
 const SHIPYARD_SECTOR = 40;
 const CARGO_UPGRADES = [12 => [18, 120], 18 => [24, 240]];
+const REFIT_PRICE = 160;
+const SHIP_FITS = [
+    'standard' => [0, 0],
+    'courier' => [-4, 4],
+    'freighter' => [4, -4],
+];
+const MARKET_EVENTS = [
+    [320, 'glass', 4, 'Outer Verge optical glass shortage'],
+    [90, 'ice', -4, 'Copper Reach water ice surplus'],
+    [190, 'fiber', 4, 'Cinder Belt fiber demand'],
+];
 const SHORTCUTS = [
     'j' => 'jump', 'b' => 'buy', 'e' => 'sell', 's' => 'status', 'm' => 'map',
     'i' => 'dispatch', 'o' => 'board', 'w' => 'post', 'c' => 'claim', 'g' => 'handoff', 'v' => 'release', 'z' => 'cancel',
@@ -111,10 +122,33 @@ const FREIGHT_OFFERS = [
     8 => [320, 160, 20, 190],
 ];
 
+function activeMarketEvent(): ?array
+{
+    $day = intdiv(time(), 86400);
+    if ($day % 3 !== 0) {
+        return null;
+    }
+    return MARKET_EVENTS[intdiv($day, 3) % count(MARKET_EVENTS)];
+}
+
+function cargoCapacity(array $captain): int
+{
+    return $captain['capacity'] + SHIP_FITS[$captain['ship_fit']][0];
+}
+
+function occupiedHolds(array $captain): int
+{
+    return array_sum($captain['cargo']) + ($captain['freight']['holds'] ?? 0) + $captain['requested_holds'];
+}
+
 function marketPrices(int $sector, string $item, int $stock): array
 {
     [$bid, $ask] = PORTS[$sector][2][$item];
     $adjustment = max(-6, min(6, intdiv(STARTING_STOCK - $stock, 4)));
+    $event = activeMarketEvent();
+    if ($event !== null && $event[0] === $sector && $event[1] === $item) {
+        $adjustment += $event[2];
+    }
     $bid = max(1, $bid + $adjustment);
 
     return [$bid, max($bid + 1, $ask + $adjustment)];
@@ -147,6 +181,23 @@ final class Exchange
                     item TEXT NOT NULL,
                     units INTEGER NOT NULL CHECK (units >= 0),
                     PRIMARY KEY (captain, item)
+                );
+                CREATE TABLE IF NOT EXISTS visited_sectors (
+                    captain TEXT NOT NULL REFERENCES captains(id),
+                    sector INTEGER NOT NULL,
+                    PRIMARY KEY (captain, sector)
+                );
+                CREATE TABLE IF NOT EXISTS cargo_basis (
+                    captain TEXT NOT NULL REFERENCES captains(id),
+                    item TEXT NOT NULL,
+                    units INTEGER NOT NULL,
+                    cost INTEGER NOT NULL,
+                    PRIMARY KEY (captain, item)
+                );
+                CREATE TABLE IF NOT EXISTS milestones (
+                    captain TEXT NOT NULL REFERENCES captains(id),
+                    milestone TEXT NOT NULL,
+                    PRIMARY KEY (captain, milestone)
                 );
                 CREATE TABLE IF NOT EXISTS captain_names (
                     captain TEXT PRIMARY KEY REFERENCES captains(id),
@@ -217,6 +268,10 @@ final class Exchange
             if (!in_array('capacity', array_column($columns, 'name'), true)) {
                 $this->db->exec('ALTER TABLE captains ADD COLUMN capacity INTEGER NOT NULL DEFAULT ' . STARTING_CAPACITY);
             }
+            if (!in_array('ship_fit', array_column($columns, 'name'), true)) {
+                $this->db->exec("ALTER TABLE captains ADD COLUMN ship_fit TEXT NOT NULL DEFAULT 'standard'");
+                $this->db->exec('ALTER TABLE captains ADD COLUMN refit_day TEXT');
+            }
             $requestColumns = $this->db->query('PRAGMA table_info(player_requests)')->fetchAll(PDO::FETCH_ASSOC);
             if (!in_array('competitive', array_column($requestColumns, 'name'), true)) {
                 $this->db->exec('ALTER TABLE player_requests ADD COLUMN competitive INTEGER NOT NULL DEFAULT 0');
@@ -263,10 +318,11 @@ final class Exchange
 
     public function register(string $id): void
     {
-        $this->write(fn () => $this->query(
-            'INSERT OR IGNORE INTO captains (id, turns, turn_day) VALUES (?, ?, ?)',
-            [$id, DAILY_TURNS, gmdate('Y-m-d')]
-        ));
+        $this->write(function () use ($id): void {
+            $this->query('INSERT OR IGNORE INTO captains (id, turns, turn_day) VALUES (?, ?, ?)',
+                [$id, DAILY_TURNS, gmdate('Y-m-d')]);
+            $this->query('INSERT OR IGNORE INTO visited_sectors SELECT id, sector FROM captains WHERE id = ?', [$id]);
+        });
     }
 
     private function captain(string $id): array
@@ -278,22 +334,82 @@ final class Exchange
     {
         $day = gmdate('Y-m-d');
         $this->query('UPDATE captains SET turns = ?, turn_day = ? WHERE id = ? AND turn_day < ?', [
-            DAILY_TURNS, $day, $id, $day,
+            DAILY_TURNS + SHIP_FITS[$this->captain($id)['ship_fit']][1], $day, $id, $day,
         ]);
     }
 
     public function status(string $id): array
     {
-        return $this->write(function () use ($id): array {
-            $this->refreshTurns($id);
-            $captain = $this->captain($id);
-            $captain['cargo'] = $this->query(
-                'SELECT item, units FROM cargo WHERE captain = ?', [$id]
-            )->fetchAll(PDO::FETCH_KEY_PAIR);
-            $captain['freight'] = $this->activeFreight($id);
-            $captain['requested_holds'] = $this->requestedHolds($id);
-            return $captain;
+        return $this->write(fn (): array => $this->captainStatus($id));
+    }
+
+    private function captainStatus(string $id): array
+    {
+        $this->refreshTurns($id);
+        $captain = $this->captain($id);
+        $captain['cargo'] = $this->query('SELECT item, units FROM cargo WHERE captain = ?', [$id])
+            ->fetchAll(PDO::FETCH_KEY_PAIR);
+        $captain['freight'] = $this->activeFreight($id);
+        $captain['requested_holds'] = $this->requestedHolds($id);
+        return $captain;
+    }
+
+    public function tradePlan(string $id, string $item): array
+    {
+        return $this->write(function () use ($id, $item): array {
+            $this->refreshMarkets();
+            $captain = $this->captainStatus($id);
+            $stocks = $this->query('SELECT sector, stock FROM markets WHERE item = ?', [$item])
+                ->fetchAll(PDO::FETCH_KEY_PAIR);
+            $origin = $captain['sector'];
+            [, $ask] = marketPrices($origin, $item, $stocks[$origin]);
+            $quantity = min($stocks[$origin], intdiv($captain['credits'], $ask),
+                cargoCapacity($captain) - occupiedHolds($captain));
+            $routes = [];
+            foreach ($stocks as $destination => $stock) {
+                if ($destination === $origin || $quantity < 1) {
+                    continue;
+                }
+                $route = shortestRoute($origin, $destination);
+                $turns = count($route) - 1;
+                [$bid] = marketPrices($destination, $item, $stock);
+                if ($turns > 0 && $turns <= $captain['turns'] && $bid > $ask) {
+                    $profit = ($bid - $ask) * $quantity;
+                    $routes[] = [$destination, $turns, $bid, $profit, $profit / $turns];
+                }
+            }
+            usort($routes, static fn (array $a, array $b): int =>
+                $b[4] <=> $a[4] ?: $b[3] <=> $a[3] ?: $a[0] <=> $b[0]);
+            return [$quantity, $ask, $routes];
         });
+    }
+
+    public function progression(string $id): array
+    {
+        $events = $this->query("SELECT DISTINCT event FROM captain_log
+            WHERE captain = ? AND event IN ('DELIVERY', 'UPGRADE')", [$id])->fetchAll(PDO::FETCH_COLUMN);
+        $profit = $this->query("SELECT 1 FROM milestones WHERE captain = ? AND milestone = 'profit'", [$id])->fetchColumn();
+        $visited = $this->query('SELECT sector FROM visited_sectors WHERE captain = ?', [$id])->fetchAll(PDO::FETCH_COLUMN);
+        return [(bool) $profit, $events, $visited, $this->captain($id)['capacity'] > STARTING_CAPACITY];
+    }
+
+    // Consume cargo with unknown purchase costs first. Only fully priced sales earn the profit milestone.
+    private function consumeBasis(string $id, string $item, int $aboard, int $quantity): ?int
+    {
+        $basis = $this->query('SELECT units, cost FROM cargo_basis WHERE captain = ? AND item = ?', [$id, $item])
+            ->fetch(PDO::FETCH_ASSOC);
+        if ($basis === false) {
+            return null;
+        }
+        $priced = max(0, $quantity - ($aboard - $basis['units']));
+        $cost = intdiv($basis['cost'] * $priced + $basis['units'] - 1, $basis['units']);
+        if ($priced === $basis['units']) {
+            $this->query('DELETE FROM cargo_basis WHERE captain = ? AND item = ?', [$id, $item]);
+        } elseif ($priced > 0) {
+            $this->query('UPDATE cargo_basis SET units = units - ?, cost = cost - ? WHERE captain = ? AND item = ?',
+                [$priced, $cost, $id, $item]);
+        }
+        return $priced === $quantity ? $cost : null;
     }
 
     private function logActivity(string $id, string $event, int $sector, string $detail, int $credits): void
@@ -419,7 +535,7 @@ final class Exchange
                 return 'You already have an open or claimed request.';
             }
             $used = (int) $this->query('SELECT COALESCE(SUM(units), 0) FROM cargo WHERE captain = ?', [$id])->fetchColumn();
-            if ($units > $captain['capacity'] - $used - ($this->activeFreight($id)['holds'] ?? 0)) {
+            if ($units > cargoCapacity($captain) - $used - ($this->activeFreight($id)['holds'] ?? 0)) {
                 return 'There is insufficient cargo space to reserve for this request.';
             }
             if ($escrow > $captain['credits']) {
@@ -537,6 +653,7 @@ final class Exchange
                 return 'You must carry the full requested quantity to deliver.';
             }
 
+            $this->consumeBasis($id, $item, $available, $units);
             $this->query('UPDATE cargo SET units = units - ? WHERE captain = ? AND item = ?', [$units, $id, $item]);
             $this->query('INSERT INTO cargo VALUES (?, ?, ?)
                 ON CONFLICT(captain, item) DO UPDATE SET units = cargo.units + excluded.units',
@@ -580,7 +697,7 @@ final class Exchange
                 return 'You already have an active freight contract.';
             }
             $used = (int) $this->query('SELECT COALESCE(SUM(units), 0) FROM cargo WHERE captain = ?', [$id])->fetchColumn();
-            if ($holds > $captain['capacity'] - $used - $this->requestedHolds($id)) {
+            if ($holds > cargoCapacity($captain) - $used - $this->requestedHolds($id)) {
                 return 'There is insufficient free cargo space for this contract.';
             }
 
@@ -659,6 +776,7 @@ final class Exchange
                 return 'No flight turns remain today.';
             }
             $this->query('UPDATE captains SET sector = ?, turns = turns - 1 WHERE id = ?', [$sector, $id]);
+            $this->query('INSERT OR IGNORE INTO visited_sectors VALUES (?, ?)', [$id, $sector]);
             return 'Arrived at ' . PORTS[$sector][0] . '.';
         });
     }
@@ -681,7 +799,32 @@ final class Exchange
                 $capacity, $price, $id,
             ]);
             $this->logActivity($id, 'UPGRADE', SHIPYARD_SECTOR, "Expanded cargo to $capacity holds", -$price);
-            return sprintf('Cargo capacity upgraded to %d units for %d credits.', $capacity, $price);
+            return sprintf('Cargo capacity upgraded to %d units for %d credits.', $capacity + SHIP_FITS[$captain['ship_fit']][0], $price);
+        });
+    }
+
+    public function refit(string $id, string $fit, string $expectedFit): string
+    {
+        return $this->write(function () use ($id, $fit, $expectedFit): string {
+            $captain = $this->captainStatus($id);
+            if ($captain['sector'] !== SHIPYARD_SECTOR) {
+                return 'Refits are available at Longwake Depot (40).';
+            }
+            if ($captain['ship_fit'] !== $expectedFit || $captain['ship_fit'] === $fit ||
+                $captain['refit_day'] === gmdate('Y-m-d')) {
+                return 'You can change your configuration once per UTC day.';
+            }
+            if ($captain['credits'] < REFIT_PRICE) {
+                return 'You have insufficient credits.';
+            }
+            $captain['ship_fit'] = $fit;
+            if (occupiedHolds($captain) > cargoCapacity($captain)) {
+                return 'Free cargo holds before changing to this configuration.';
+            }
+            $this->query('UPDATE captains SET ship_fit = ?, refit_day = ?, credits = credits - ? WHERE id = ?',
+                [$fit, gmdate('Y-m-d'), REFIT_PRICE, $id]);
+            $this->logActivity($id, 'UPGRADE', SHIPYARD_SECTOR, "Refitted ship as $fit", -REFIT_PRICE);
+            return "Ship refitted as $fit. Your new turn allowance begins at midnight UTC.";
         });
     }
 
@@ -703,7 +846,7 @@ final class Exchange
             if ($direction === 'buy') {
                 $cost = $ask * $quantity;
                 $reserved = $this->activeFreight($id)['holds'] ?? 0;
-                if ($quantity > $captain['capacity'] - array_sum($cargo) - $reserved - $this->requestedHolds($id)) {
+                if ($quantity > cargoCapacity($captain) - array_sum($cargo) - $reserved - $this->requestedHolds($id)) {
                     return 'There is insufficient cargo space.';
                 }
                 if ($quantity > $stock) {
@@ -735,6 +878,16 @@ final class Exchange
                 'INSERT INTO cargo VALUES (?, ?, ?) ON CONFLICT(captain, item) DO UPDATE SET units = excluded.units',
                 [$id, $item, ($cargo[$item] ?? 0) + $units]
             );
+            if ($direction === 'buy') {
+                $this->query('INSERT INTO cargo_basis VALUES (?, ?, ?, ?)
+                    ON CONFLICT(captain, item) DO UPDATE SET units = units + excluded.units, cost = cost + excluded.cost',
+                    [$id, $item, $quantity, $total]);
+            } else {
+                $costBasis = $this->consumeBasis($id, $item, $cargo[$item], $quantity);
+                if ($costBasis !== null && $total > $costBasis) {
+                    $this->query("INSERT OR IGNORE INTO milestones VALUES (?, 'profit')", [$id]);
+                }
+            }
             $verb = $direction === 'buy' ? 'Bought' : 'Sold';
             $detail = sprintf('%s %d units of %s', $verb, $quantity, COMMODITIES[$item]);
             $this->logActivity($id, 'TRADE', $sector, $detail, $credits);
@@ -751,8 +904,10 @@ function report(Exchange $game, string $id): void
     printf(
         "Sector %d | %s | %d credits | %d flight turns\nCargo %d/%d | Routes %s\n",
         $sector, $port, $captain['credits'], $captain['turns'],
-        array_sum($captain['cargo']) + ($captain['freight']['holds'] ?? 0) + $captain['requested_holds'], $captain['capacity'], implode(', ', $routes)
+        occupiedHolds($captain), cargoCapacity($captain), implode(', ', $routes)
     );
+    printf("  Ship configuration: %s. Daily allowance: %d turns.\n", ucfirst($captain['ship_fit']),
+        DAILY_TURNS + SHIP_FITS[$captain['ship_fit']][1]);
     if ($captain['freight'] !== null) {
         printf("  Freight: %d reserved holds for sector %d\n", $captain['freight']['holds'], $captain['freight']['destination']);
     }
@@ -921,6 +1076,82 @@ function showBonus(array $request): void
         gmdate('Y-m-d H:i:s', $deadline), time() >= $deadline ? ' (passed)' : '');
 }
 
+function showTradePlan(Exchange $game, string $id, string $name): void
+{
+    $item = commodityCode($name);
+    if ($item === false) {
+        echo "Use TRADEPLAN followed by a commodity, such as TRADEPLAN ICE.\n";
+        return;
+    }
+    [$quantity, $ask, $routes] = $game->tradePlan($id, $item);
+    printf("%s | Buy up to %d here at %d credits each (%d total).\n",
+        COMMODITIES[$item], $quantity, $ask, $quantity * $ask);
+    if ($routes === []) {
+        echo "No profitable outbound trip fits your stock, credits, holds, and turns.\n";
+    }
+    foreach ($routes as [$sector, $turns, $bid, $profit, $rate]) {
+        printf("%3d %-19s %2d turns | sell %2d ea | +%d (%0.2f/turn)\n",
+            $sector, PORTS[$sector][0], $turns, $bid, $profit, $rate);
+    }
+    echo "Current estimates, one way. Prices may change. Use ROUTE to plan jumps.\n";
+}
+
+function showProgress(array $progress): void
+{
+    [$profit, $events, $visited, $upgraded] = $progress;
+    echo "Captain milestones\n";
+    printf("[%s] First profitable market sale\n", $profit ? 'x' : ' ');
+    printf("[%s] First freight delivery\n", in_array('DELIVERY', $events, true) ? 'x' : ' ');
+    printf("[%s] First ship upgrade\n", ($upgraded || in_array('UPGRADE', $events, true)) ? 'x' : ' ');
+    echo "Visit all four regions\n";
+    foreach (REGIONS as $region => $sectors) {
+        printf("  [%s] %s\n", array_intersect($visited, $sectors) ? 'x' : ' ', $region);
+    }
+}
+
+function showMarketEvent(): void
+{
+    $event = activeMarketEvent();
+    if ($event === null) {
+        echo "No regional market event is active.\n";
+        return;
+    }
+    [$sector, $item, $change, $title] = $event;
+    printf("Market event: %s\n  %s (%d), %s: %+d credits per unit until midnight UTC.\n",
+        $title, PORTS[$sector][0], $sector, COMMODITIES[$item], $change);
+}
+
+function confirmRefit(Exchange $game, string $id, string $fit): bool
+{
+    $captain = $game->status($id);
+    if ($captain['sector'] !== SHIPYARD_SECTOR) {
+        echo "Refits are available at Longwake Depot (40).\n";
+        return true;
+    }
+    if ($fit === '') {
+        foreach (SHIP_FITS as $name => [$holds, $turns]) {
+            printf("%-10s %d holds | %d turns/day%s\n", ucfirst($name),
+                $captain['capacity'] + $holds, DAILY_TURNS + $turns,
+                $name === $captain['ship_fit'] ? ' (current)' : '');
+        }
+        printf("REFIT CONFIGURATION costs %d credits. Use HELP SHIPS for details.\n", REFIT_PRICE);
+        return true;
+    }
+    if (!isset(SHIP_FITS[$fit])) {
+        echo "Choose STANDARD, COURIER, or FREIGHTER.\n";
+        return true;
+    }
+    [$holds, $turns] = SHIP_FITS[$fit];
+    printf("Refit to %s for %d credits. %d holds and %d daily turns.\n", ucfirst($fit),
+        REFIT_PRICE, $captain['capacity'] + $holds, DAILY_TURNS + $turns);
+    $confirmed = confirmation('Confirm refit?');
+    if ($confirmed === null) {
+        return false;
+    }
+    echo $confirmed ? $game->refit($id, $fit, $captain['ship_fit']) : 'Refit canceled.', "\n";
+    return true;
+}
+
 function showHelp(string $topic): void
 {
     $topics = [
@@ -934,6 +1165,7 @@ First trip
      Compare it to what you paid before confirming. Prices move with stock.
   5. Use F for a freight job, T for rankings, or Q to return to the BBS.
   If you are elsewhere, use M to find nearby ports or R 10 to plan a return.
+  Try TRADEPLAN ICE to compare profitable routes from your current port.
 HELP,
         'trade' => <<<'HELP'
 Trading
@@ -952,7 +1184,7 @@ Travel and ship upgrades
   MAP (M) lists the 32 sectors. * is your location and + marks neighbors.
   ROUTE (R) SECTOR shows the shortest route and its cost in turns.
   JUMP (J) SECTOR moves to an adjacent sector for one turn.
-  Your 20 daily flight turns renew at midnight UTC.
+  Standard ships get 20 flight turns at midnight UTC. See HELP SHIPS.
   At Longwake Depot (40), SHIPYARD (Y) lists cargo upgrades.
   UPGRADE (U) quotes the next tier. Capacity goes from 12 to 18 to 24 holds.
 HELP,
@@ -1020,7 +1252,48 @@ Progress and rankings
   RANKINGS (T) lists the top captains by credits and completed deliveries.
   NAME (N) PUBLIC NAME lets you appear on those boards. For example,
   N Captain Vega. Credits and deliveries are separate rankings.
-  QUIT (Q) returns you to the BBS. Your progress is saved as you play.
+  PROGRESS shows milestones. QUIT (Q) returns you to the BBS. Your progress is saved as you play.
+HELP,
+        'tradeplan' => <<<'HELP'
+Trade planner
+  TRADEPLAN ICE compares profitable one-way trips from your current port.
+  Use a commodity code or name. The load fits available stock, credits,
+  and free holds. Destinations must be within your remaining turns.
+  Results include estimated total profit and profit per flight turn.
+  Use ROUTE for directions, then trade and jump normally. Prices may change.
+HELP,
+        'board' => <<<'HELP'
+Freight board filters
+  BOARD shows open jobs and your own requests or claims.
+  BOARD DISTANCE sorts by flight turns. BOARD PAYOUT sorts by potential pay.
+  BOARD BONUS puts the earliest deadlines or shortest offered windows first.
+  Add REACHABLE to show jobs within your remaining turns, or READY to show
+  reachable jobs whose full cargo you already have. Example: BOARD PAYOUT READY.
+  Each job shows goods still needed and whether it uses bidding or a fixed price.
+HELP,
+        'progress' => <<<'HELP'
+Captain milestones
+  PROGRESS tracks your first profitable sale, delivery, and ship upgrade.
+  Visit at least one sector in each of the four regions to finish exploration.
+  A profitable sale needs a recorded purchase cost. Earlier cargo and goods
+  received from other captains have no recorded purchase cost.
+  Milestones award recognition. Your existing delivery and upgrade records count.
+HELP,
+        'events' => <<<'HELP'
+Regional market events
+  EVENTS shows the active port, commodity, price change, and end time.
+  At most one event runs on a given UTC day. Affected bids and asks change
+  until midnight UTC. Compare current prices with MARKET or TRADEPLAN.
+HELP,
+        'ships' => <<<'HELP'
+Ship configurations
+  At Longwake Depot (40), REFIT shows configurations and your current fit.
+  REFIT COURIER trades four cargo holds for four extra daily turns.
+  REFIT FREIGHTER adds four holds and reduces daily turns by four.
+  REFIT STANDARD restores baseline holds and turns.
+  Each confirmed change costs 160 credits and is limited to once per UTC day.
+  Hold changes are immediate. Turn allowances change at the next UTC reset.
+  Your cargo and freight reservations must fit the new configuration.
 HELP,
         'commands' => <<<'HELP'
 Command reference
@@ -1032,6 +1305,8 @@ Command reference
   CANCEL (Z) REQUEST | BID REQUEST PRICE | BIDS REQUEST | AWARD REQUEST BID
   DISPATCH (I) | MESSAGES REQUEST | MESSAGE REQUEST TEXT
   LOG (L) | RANKINGS (T) | NAME (N) PUBLIC NAME | HELP (H) [TOPIC] | QUIT (Q)
+  TRADEPLAN ITEM | PROGRESS | EVENTS | REFIT [STANDARD|COURIER|FREIGHTER]
+  BOARD [DISTANCE|PAYOUT|BONUS] [REACHABLE|READY]
 HELP,
     ];
 
@@ -1091,13 +1366,38 @@ function showDispatch(array $captain, array $requests): void
     echo "Use log (L) for recent delivery and payout history.\n";
 }
 
-function showRequestBoard(array $requests): void
+function showRequestBoard(array $requests, array $captain, string $sort, string $filter): void
 {
+    $rows = [];
+    foreach ($requests as $request) {
+        $route = shortestRoute($captain['sector'], $request['destination']);
+        $turns = count($route) - 1;
+        $needed = max(0, $request['units'] - ($captain['cargo'][$request['item']] ?? 0));
+        $reachable = $turns >= 0 && $turns <= $captain['turns'];
+        if (($filter === 'reachable' && !$reachable) || ($filter === 'ready' && (!$reachable || $needed > 0))) {
+            continue;
+        }
+        $request['turns'] = $turns;
+        $request['needed'] = $needed;
+        $request['reachable'] = $reachable;
+        $request['bonus_order'] = $request['bonus'] === 0 ? PHP_INT_MAX
+            : ($request['claim_expires'] === null ? time() + $request['bonus_hours'] * 3600 : bonusDeadline($request));
+        $rows[] = $request;
+    }
+    if ($sort !== '') {
+        usort($rows, static function (array $a, array $b) use ($sort): int {
+            return (match ($sort) {
+                'distance' => $a['turns'] <=> $b['turns'],
+                'payout' => ($b['payout'] + $b['bonus']) <=> ($a['payout'] + $a['bonus']),
+                'bonus' => $a['bonus_order'] <=> $b['bonus_order'],
+            }) ?: $a['id'] <=> $b['id'];
+        });
+    }
     echo "Player requests\n";
-    if ($requests === []) {
+    if ($rows === []) {
         echo "No player requests to show.\n";
     }
-    foreach ($requests as $request) {
+    foreach ($rows as $request) {
         $destination = $request['destination'];
         $status = $request['relationship'];
         if ($status === 'Your request') {
@@ -1105,8 +1405,10 @@ function showRequestBoard(array $requests): void
         }
         printf("#%d | %d x %s | %s (%d) | %d credits | %s\n",
             $request['id'], $request['units'], COMMODITIES[$request['item']], PORTS[$destination][0],
-            $destination, $request['payout'], $status . ($request['competitive'] ? ' | Bidding' : '')
+            $destination, $request['payout'], $status . ($request['competitive'] ? ' | Bidding' : ' | Fixed price')
         );
+        printf("  %d turns | %s | %d more cargo needed\n", $request['turns'],
+            $request['reachable'] ? 'Within remaining turns' : 'Beyond remaining turns', $request['needed']);
         showBonus($request);
     }
 }
@@ -1211,13 +1513,16 @@ function shipyard(Exchange $game, string $id, bool $purchase): bool
         return true;
     }
     $capacity = $captain['capacity'];
-    printf("Cargo capacity: %d units. Balance: %d credits.\n", $capacity, $captain['credits']);
+    printf("Cargo capacity: %d units. Balance: %d credits.\n", cargoCapacity($captain), $captain['credits']);
+    if (!$purchase) {
+        echo "Use REFIT to view ship configurations.\n";
+    }
     if (!isset(CARGO_UPGRADES[$capacity])) {
         echo "Your ship already has maximum cargo capacity.\n";
         return true;
     }
     [$nextCapacity, $price] = CARGO_UPGRADES[$capacity];
-    printf("Upgrade to %d cargo units. Total: %d credits.\n", $nextCapacity, $price);
+    printf("Upgrade to %d cargo units. Total: %d credits.\n", $nextCapacity + SHIP_FITS[$captain['ship_fit']][0], $price);
     if (!$purchase) {
         echo "Enter upgrade (U) to buy this upgrade.\n";
         return true;
@@ -1287,6 +1592,9 @@ try {
     }
     echo "Commands end with Enter. Type HELP for the guide or HELP START for a first trip.\n";
     report($game, $id);
+    if (activeMarketEvent() !== null) {
+        showMarketEvent();
+    }
     $notices = $game->deliveryNotices($id);
     if ($notices !== []) {
         echo "\nDelivery notices\n";
@@ -1352,8 +1660,18 @@ try {
             echo $game->freightConversation($id, (int) $matches[1], $matches[2]), "\n";
         } elseif ($command === 'dispatch') {
             showDispatch($game->status($id), $game->playerRequests($id));
-        } elseif ($command === 'board') {
-            showRequestBoard($game->playerRequests($id));
+        } elseif ($verb === 'tradeplan') {
+            showTradePlan($game, $id, strtolower(trim($arguments)));
+        } elseif ($command === 'progress') {
+            showProgress($game->progression($id));
+        } elseif ($command === 'events') {
+            showMarketEvent();
+        } elseif ($verb === 'refit') {
+            if (!confirmRefit($game, $id, strtolower(trim($arguments)))) {
+                break;
+            }
+        } elseif (preg_match('/^board(?: +(distance|payout|bonus))?(?: +(reachable|ready))?$/D', $command, $matches)) {
+            showRequestBoard($game->playerRequests($id), $game->status($id), $matches[1] ?? '', $matches[2] ?? '');
         } elseif (preg_match('/^bids +([1-9][0-9]{0,17})$/D', $command, $matches)) {
             $bids = $game->freightBids($id, (int) $matches[1]);
             if ($bids === []) {

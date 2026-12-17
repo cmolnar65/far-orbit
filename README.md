@@ -30,6 +30,16 @@ Approved callers can open the door from the Node menu using Telnet or SSH. Enter
 
 Enter `HELP` (or `H`) for the game goals and topic index. `HELP START` walks through a first trip from Morrow Anchorage to Halcyon Shelf. `HELP COMMANDS` lists all commands and shortcuts. Other topics cover trading, travel and upgrades, port freight, player requests, bids, bonuses, dispatch and messages, and rankings. The guide is available in both terminal modes.
 
+### Planning and progression
+
+- `TRADEPLAN ICE` shows profitable one-way trips from your port, ranked by estimated profit per flight turn. The available load accounts for market stock, credits, and free holds including freight reservations. Check live quotes before trading.
+- `BOARD DISTANCE`, `BOARD PAYOUT`, and `BOARD BONUS` sort player freight by travel turns, potential pay, or bonus timing. Add `REACHABLE` or `READY` to filter by available turns, or by available turns and cargo already aboard.
+- `PROGRESS` shows your first profitable market sale, first delivery, first upgrade, and visits to the four regions. Visits and purchase costs start being recorded with this update. Existing delivery and upgrade records count.
+- `EVENTS` shows the current regional price event. One event runs for a UTC day every three days, rotating between an optical glass shortage, a water ice surplus, and fiber demand.
+- `REFIT` at Longwake Depot lists ship configurations. Courier trades four holds for four more daily turns. Freighter adds four holds and uses four fewer daily turns. Standard restores baseline capacity and turns. A refit costs 160 credits, changes holds immediately, and sets the turn allowance at the next UTC reset. You can refit once per UTC day.
+
+Use `HELP TRADEPLAN`, `HELP BOARD`, `HELP PROGRESS`, `HELP EVENTS`, or `HELP SHIPS` for details in the door.
+
 ### Shipyard and shortcuts
 
 Longwake Depot in sector 40 has a shipyard. Enter `shipyard` (`Y`) to see your capacity and the next price or `upgrade` (`U`) to request a purchase. Captains start with 12 cargo units. Upgrading to 18 costs 120 credits, and upgrading from 18 to 24 costs 240 credits.
