@@ -26,6 +26,10 @@ Add and enable this card in **CM-FidoPacket → Door Settings**. The executable 
 
 Approved callers can open the door from the Node menu using Telnet or SSH. Enter `map` to see every sector with its specialty and jump connections. The map marks your current sector with `*` and reachable neighbors with `+`. Enter `route 320` or `R 320` to display a shortest route and its cost in turns. Planning a route does not move your ship. Enter `market` to see prices, `jump 20` to fly from sector 10, and `quit` to return to Doors.
 
+### In-game help
+
+Enter `HELP` (or `H`) for the game goals and topic index. `HELP START` walks through a first trip from Morrow Anchorage to Halcyon Shelf. `HELP COMMANDS` lists all commands and shortcuts. Other topics cover trading, travel and upgrades, port freight, player requests, bids, bonuses, dispatch and messages, and rankings. The guide is available in both terminal modes.
+
 ### Shipyard and shortcuts
 
 Longwake Depot in sector 40 has a shipyard. Enter `shipyard` (`Y`) to see your capacity and the next price or `upgrade` (`U`) to request a purchase. Captains start with 12 cargo units. Upgrading to 18 costs 120 credits, and upgrading from 18 to 24 costs 240 credits.
@@ -34,7 +38,7 @@ Shortcuts are case-insensitive. Use `S` for status, `M` for map, `P` for market,
 
 ### Trading routes
 
-For a short run, buy water ice at Morrow Anchorage (10) and sell it at Kite Array (20). At baseline prices, the spread is four credits per unit over one jump. For a longer haul, buy optical glass at Halcyon Shelf (30) and take it to Aster Observatory (320). At baseline prices, the spread is 20 credits per unit. Check live quotes at each port because stock changes the price.
+For a short run, buy water ice at Morrow Anchorage (10) and sell it at Halcyon Shelf (30) via Kite Array (20). At baseline prices, the spread is one credit per unit over two jumps. For a longer haul, buy optical glass at Halcyon Shelf (30) and take it to Aster Observatory (320). At baseline prices, the spread is 20 credits per unit. Check live quotes at each port because stock changes the price.
 
 ### Freight contracts
 

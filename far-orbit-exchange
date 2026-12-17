@@ -921,6 +921,136 @@ function showBonus(array $request): void
         gmdate('Y-m-d H:i:s', $deadline), time() >= $deadline ? ' (passed)' : '');
 }
 
+function showHelp(string $topic): void
+{
+    $topics = [
+        'start' => <<<'HELP'
+First trip
+  A new captain starts at Morrow Anchorage (10) with 80 credits and 12 holds.
+  1. Enter S (STATUS) to check your ship, then P (MARKET) to check prices.
+  2. Try B ICE 2. Review the quote, then enter Y to buy or N to cancel.
+  3. Enter R 30 to plan the trip, then J 20 and J 30 to reach Halcyon Shelf.
+  4. Enter P to check its offer, then E ICE 2 to get a selling quote.
+     Compare it to what you paid before confirming. Prices move with stock.
+  5. Use F for a freight job, T for rankings, or Q to return to the BBS.
+  If you are elsewhere, use M to find nearby ports or R 10 to plan a return.
+HELP,
+        'trade' => <<<'HELP'
+Trading
+  MARKET (P) shows stock, what you pay to buy, and what you receive to sell.
+  BUY (B) ITEM QTY and SELL (E) ITEM QTY work with codes or full names.
+  Try BUY WATER ICE 2 or B ICE 2. Other codes are FIBER and GLASS.
+  Each quote shows unit and total prices. Enter Y to confirm or N to cancel.
+  If another trade changes the price before confirmation, review the new
+  quote and confirm again. Purchases need credits, stock, and free holds.
+  Port specialties replenish daily. Scarcity raises prices and surplus
+  lowers them. Look for a higher buying offer at your next destination.
+HELP,
+        'travel' => <<<'HELP'
+Travel and ship upgrades
+  STATUS (S) shows your sector, credits, cargo, turns, and adjacent sectors.
+  MAP (M) lists the 32 sectors. * is your location and + marks neighbors.
+  ROUTE (R) SECTOR shows the shortest route and its cost in turns.
+  JUMP (J) SECTOR moves to an adjacent sector for one turn.
+  Your 20 daily flight turns renew at midnight UTC.
+  At Longwake Depot (40), SHIPYARD (Y) lists cargo upgrades.
+  UPGRADE (U) quotes the next tier. Capacity goes from 12 to 18 to 24 holds.
+HELP,
+        'freight' => <<<'HELP'
+Port freight
+  FREIGHT (F) lists local offers or your active contract.
+  ACCEPT (A) OFFER reserves holds for a port shipment on confirmation.
+  Jump to its destination, then DELIVER (D) to earn the listed payout.
+  For example, at sector 10, A 1 takes a shipment for sector 20.
+  Each captain can carry one port contract. Reserved holds limit purchases.
+  ABANDON (X) releases the holds and forfeits the payout. Port contracts
+  persist across sessions and have no deadline.
+  For jobs posted by other players, use HELP REQUESTS.
+HELP,
+        'requests' => <<<'HELP'
+Player freight requests
+  BOARD (O) lists open requests and your own requests or claims.
+  At the delivery port, POST (W) ITEM QTY PAYOUT quotes a new request.
+  Confirm to fund the payout and reserve space to receive the cargo.
+  You can post one outstanding request. Z (CANCEL) REQUEST refunds an
+  unclaimed request and releases its holds.
+  C (CLAIM) REQUEST takes an open fixed-price job for 72 hours. Buy or
+  carry the requested goods, jump to the destination, and use
+  G (HANDOFF) REQUEST to transfer the full quantity and collect payment.
+  V (RELEASE) REQUEST reopens a claim and lets you keep acquired cargo.
+  Expiry also reopens it. See HELP BIDS, HELP BONUSES, and HELP DISPATCH.
+HELP,
+        'bids' => <<<'HELP'
+Competitive bidding
+  POST ICE 2 50 BIDS opens bidding on two units of ice and escrows up to 50.
+  As a hauler, set a public name with NAME (N), then BID REQUEST PRICE.
+  For example, BID 12 35 offers to deliver request 12 for 35 credits.
+  Each bidder can submit one price per round, at or below the listed cap.
+  As requester, BIDS REQUEST shows prices, names, and delivery counts.
+  AWARD REQUEST BID accepts a bid and refunds the unused base escrow.
+  An award starts the 72-hour claim. Release or expiry opens a new round
+  using the remaining escrow as the cap.
+HELP,
+        'bonuses' => <<<'HELP'
+Timed bonuses
+  To offer a bonus, add BONUS CREDITS HOURS to a post.
+  POST ICE 2 50 BONUS 15 6 holds 65 credits for a fixed-price request.
+  For bidding, put BIDS before BONUS, as in POST ICE 2 50 BIDS BONUS 15 6.
+  Choose 1 to 71 hours. The clock starts at claim or award.
+  Hand off before the bonus deadline for the extra credits. At or after
+  that deadline, a handoff on an active claim pays the base amount and
+  refunds the bonus. Canceling an unclaimed post refunds both amounts.
+  Release or expiry keeps the bonus funded for the next assignment.
+  Use DISPATCH (I) to check both deadlines and the remaining journey.
+HELP,
+        'dispatch' => <<<'HELP'
+Dispatch and private messages
+  DISPATCH (I) shows your requests and claims, destination, travel cost,
+  cargo still needed, deadlines, and unread freight messages.
+  MESSAGE REQUEST TEXT sends a private note to the other captain on a
+  claimed request. For example, MESSAGE 12 Cargo acquired.
+  Notes can contain up to 52 printable ASCII characters.
+  MESSAGES REQUEST reads the conversation and clears its unread count.
+  Handoff, release, or expiry closes the conversation. On your next call
+  you can see unread counts and queued freight notices.
+HELP,
+        'rankings' => <<<'HELP'
+Progress and rankings
+  LOG (L) shows your ten most recent recorded actions and credit changes.
+  RANKINGS (T) lists the top captains by credits and completed deliveries.
+  NAME (N) PUBLIC NAME lets you appear on those boards. For example,
+  N Captain Vega. Credits and deliveries are separate rankings.
+  QUIT (Q) returns you to the BBS. Your progress is saved as you play.
+HELP,
+        'commands' => <<<'HELP'
+Command reference
+  STATUS (S) | MAP (M) | MARKET (P) | JUMP (J) SECTOR | ROUTE (R) SECTOR
+  BUY (B) ITEM QTY | SELL (E) ITEM QTY | SHIPYARD (Y) | UPGRADE (U)
+  FREIGHT (F) | ACCEPT (A) OFFER | DELIVER (D) | ABANDON (X)
+  BOARD (O) | POST (W) ITEM QTY PAYOUT [BIDS] [BONUS CREDITS HOURS]
+  CLAIM (C) REQUEST | HANDOFF (G) REQUEST | RELEASE (V) REQUEST
+  CANCEL (Z) REQUEST | BID REQUEST PRICE | BIDS REQUEST | AWARD REQUEST BID
+  DISPATCH (I) | MESSAGES REQUEST | MESSAGE REQUEST TEXT
+  LOG (L) | RANKINGS (T) | NAME (N) PUBLIC NAME | HELP (H) [TOPIC] | QUIT (Q)
+HELP,
+    ];
+
+    if (isset($topics[$topic])) {
+        echo $topics[$topic], "\n";
+        return;
+    }
+    if ($topic !== '') {
+        echo "Unknown help topic. Choose one below.\n\n";
+    }
+    echo "Far Orbit Exchange help\n";
+    echo "Build your trading business, upgrade your ship, and climb the credit\n";
+    echo "or delivery rankings. Earn credits by trading goods and hauling freight.\n\n";
+    echo "Enter HELP START for a first-trip walkthrough.\n";
+    foreach (array_chunk(array_keys($topics), 3) as $row) {
+        echo '  ', implode('   ', array_map(static fn (string $name): string => 'HELP ' . strtoupper($name), $row)), "\n";
+    }
+}
+
 function showDispatch(array $captain, array $requests): void
 {
     echo "Personal dispatch\n";
@@ -1155,7 +1285,7 @@ try {
     } else {
         echo "Far Orbit Exchange\n";
     }
-    echo "Commands end with Enter. Type map for routes or help for commands.\n";
+    echo "Commands end with Enter. Type HELP for the guide or HELP START for a first trip.\n";
     report($game, $id);
     $notices = $game->deliveryNotices($id);
     if ($notices !== []) {
@@ -1269,20 +1399,10 @@ try {
                 [$bid, $ask] = marketPrices($sector, $item, $stock[$item]);
                 printf("%-22s %6d %8d %12d\n", "$label ($item)", $stock[$item], $ask, $bid);
             }
+        } elseif ($verb === 'help') {
+            showHelp(strtolower(trim($arguments)));
         } elseif ($command !== '') {
-            if ($command !== 'help') {
-                echo "Unknown command.\n";
-            }
-            echo "STATUS (S) | MAP (M) | MARKET (P) | JUMP (J) SECTOR\nROUTE (R) SECTOR\n";
-            echo "BUY (B) ITEM QTY | SELL (E) ITEM QTY | SHIPYARD (Y) | UPGRADE (U)\n";
-            echo "FREIGHT (F) | ACCEPT (A) OFFER | DELIVER (D) | ABANDON (X)\n";
-            echo "DISPATCH (I) | BOARD (O) | POST (W) ITEM QTY PAYOUT | CLAIM (C) REQUEST\n";
-            echo "HANDOFF (G) REQUEST | RELEASE (V) REQUEST | CANCEL (Z) REQUEST\n";
-            echo "POST ITEM QTY PAYOUT [BIDS] [BONUS CREDITS HOURS]\nBID REQUEST PRICE | BIDS REQUEST | AWARD REQUEST BID\n";
-            echo "MESSAGES REQUEST | MESSAGE REQUEST TEXT\n";
-            echo "LOG (L) | RANKINGS (T) | NAME (N) PUBLIC NAME\n";
-            echo "HELP (H) | QUIT (Q)\n";
-            echo "Use a commodity name or code, e.g. B WATER ICE 2 or B ICE 2.\nFlight turns reset at midnight UTC.\n";
+            echo "Unknown command. Enter HELP COMMANDS for the command list.\n";
         }
     }
 
